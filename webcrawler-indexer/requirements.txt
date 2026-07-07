@@ -1,0 +1,9 @@
+PyYAML
+FastAPI
+uvicorn
+playwright
+trafilatura
+beautifulsoup4
+httpx
+sentence-transformers
+chromadb
