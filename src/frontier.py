@@ -8,6 +8,9 @@ from typing import Literal
 from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit, urlencode
 
 from src.config import AppConfig
+from src.logging_utils import get_logger
+
+logger = get_logger(__name__)
 
 FrontierStatus = Literal["pending", "in_progress", "done", "failed", "skipped"]
 
@@ -78,6 +81,7 @@ class Frontier:
         self.db_path = Path(db_path).resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize_db()
+        self._recover_in_progress_rows()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(str(self.db_path))
@@ -257,11 +261,36 @@ class Frontier:
             ).fetchall()
         return [self._row_to_entry(row) for row in rows]
 
+    def count_statuses(self) -> dict[str, int]:
+        counts = {"pending": 0, "in_progress": 0, "done": 0, "failed": 0, "skipped": 0}
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT status, COUNT(*) AS count
+                FROM frontier
+                GROUP BY status
+                """
+            ).fetchall()
+        for row in rows:
+            counts[row["status"]] = row["count"]
+        return counts
+
     def reset(self) -> None:
         with self._connect() as connection:
             connection.execute("DROP TABLE IF EXISTS frontier")
             connection.commit()
         self._initialize_db()
+
+    def _recover_in_progress_rows(self) -> None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) AS count FROM frontier WHERE status = 'in_progress'"
+            ).fetchone()
+            connection.execute("UPDATE frontier SET status = 'pending' WHERE status = 'in_progress'")
+            connection.commit()
+        recovered = int(row["count"] if row is not None else 0)
+        if recovered:
+            logger.info("Recovered in-progress frontier rows: %s", recovered)
 
     @staticmethod
     def _row_to_entry(row: sqlite3.Row) -> FrontierEntry:

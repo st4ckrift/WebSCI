@@ -14,4 +14,15 @@ politeness:
   user_agent: "WebCrawlerIndexer/0.1 (+contact: your-email@example.com)"
 retries:
   max_retries: 2
+fetch:
+  robots_timeout_seconds: 10
+  jitter_seconds: 0.5
+playwright:
+  wait_until: domcontentloaded
+  navigation_timeout_ms: 30000
+  stabilization_delay_ms: 1000
+scraper:
+  min_text_length: 200
+indexing:
+  embedding_batch_size: 32
 embedding_model: "all-MiniLM-L6-v2"

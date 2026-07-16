@@ -29,6 +29,29 @@ class RetryConfig:
 
 
 @dataclass(frozen=True)
+class FetchConfig:
+    robots_timeout_seconds: float
+    jitter_seconds: float
+
+
+@dataclass(frozen=True)
+class PlaywrightConfig:
+    wait_until: str
+    navigation_timeout_ms: int
+    stabilization_delay_ms: int
+
+
+@dataclass(frozen=True)
+class ScraperConfig:
+    min_text_length: int
+
+
+@dataclass(frozen=True)
+class IndexingConfig:
+    embedding_batch_size: int
+
+
+@dataclass(frozen=True)
 class AppConfig:
     seeds: list[str]
     allowed_domains: list[str]
@@ -37,6 +60,10 @@ class AppConfig:
     concurrency: ConcurrencyConfig
     politeness: PolitenessConfig
     retries: RetryConfig
+    fetch: FetchConfig
+    playwright: PlaywrightConfig
+    scraper: ScraperConfig
+    indexing: IndexingConfig
     embedding_model: str
 
 
@@ -89,6 +116,14 @@ def load_config(path: str | Path) -> AppConfig:
     concurrency_data = _require_mapping(_require_key(data, "concurrency"), "concurrency")
     politeness_data = _require_mapping(_require_key(data, "politeness"), "politeness")
     retries_data = _require_mapping(_require_key(data, "retries"), "retries")
+    fetch_data = data.get("fetch", {})
+    fetch_data = _require_mapping(fetch_data, "fetch")
+    playwright_data = data.get("playwright", {})
+    playwright_data = _require_mapping(playwright_data, "playwright")
+    scraper_data = data.get("scraper", {})
+    scraper_data = _require_mapping(scraper_data, "scraper")
+    indexing_data = data.get("indexing", {})
+    indexing_data = _require_mapping(indexing_data, "indexing")
 
     return AppConfig(
         seeds=_require_list_of_strings(_require_key(data, "seeds"), "seeds"),
@@ -111,6 +146,33 @@ def load_config(path: str | Path) -> AppConfig:
         ),
         retries=RetryConfig(
             max_retries=_require_int(_require_key(retries_data, "max_retries", "retries"), "retries.max_retries")
+        ),
+        fetch=FetchConfig(
+            robots_timeout_seconds=_require_float(
+                fetch_data.get("robots_timeout_seconds", 10.0),
+                "fetch.robots_timeout_seconds",
+            ),
+            jitter_seconds=_require_float(fetch_data.get("jitter_seconds", 0.5), "fetch.jitter_seconds"),
+        ),
+        playwright=PlaywrightConfig(
+            wait_until=_require_string(playwright_data.get("wait_until", "domcontentloaded"), "playwright.wait_until"),
+            navigation_timeout_ms=_require_int(
+                playwright_data.get("navigation_timeout_ms", 30000),
+                "playwright.navigation_timeout_ms",
+            ),
+            stabilization_delay_ms=_require_int(
+                playwright_data.get("stabilization_delay_ms", 1000),
+                "playwright.stabilization_delay_ms",
+            ),
+        ),
+        scraper=ScraperConfig(
+            min_text_length=_require_int(scraper_data.get("min_text_length", 200), "scraper.min_text_length")
+        ),
+        indexing=IndexingConfig(
+            embedding_batch_size=_require_int(
+                indexing_data.get("embedding_batch_size", 32),
+                "indexing.embedding_batch_size",
+            )
         ),
         embedding_model=_require_string(_require_key(data, "embedding_model"), "embedding_model"),
     )
