@@ -34,3 +34,26 @@ webcrawler-indexer/data/
 *.tmp
 tmp/
 temp/
+
+# IDE / editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Build / packaging
+build/
+dist/
+*.egg-info/
+.python-version
+
+# Testing / coverage
+.coverage
+htmlcov/
+.tox/
+.nox/
