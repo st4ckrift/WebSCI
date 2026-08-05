@@ -14,6 +14,7 @@ from src.logging_utils import configure_logging, get_logger
 from src.scraper import Scraper
 from src.search import HybridSearchEngine
 from src.storage import PageRecord, PageStorage, SavePageResult
+from src.api import create_app
 
 logger = get_logger(__name__)
 
@@ -37,8 +38,10 @@ def main() -> int:
         ["storage-demo"],
         ["index"],
         ["reindex"],
+        ["api"],
+        ["serve"],
     ) and not valid_compare and not valid_search:
-        print("Usage: python main.py [config|frontier-demo|crawl|crawl-demo|storage-demo|index|reindex|search \"query\"|compare-render [url]]")
+        print("Usage: python main.py [config|frontier-demo|crawl|crawl-demo|storage-demo|index|reindex|search \"query\"|api|serve|compare-render [url]]")
         return 1
 
     config_path = Path(__file__).resolve().parent / "config.yaml"
@@ -68,6 +71,10 @@ def main() -> int:
         run_index(config, config_path.parent, rebuild=True)
         return 0
 
+    if args in (["api"], ["serve"]):
+        run_api(config_path.parent)
+        return 0
+
     if valid_search:
         top_k = None
         query_parts = list(args[1:])
@@ -94,6 +101,14 @@ def main() -> int:
 
     print(config)
     return 0
+
+
+def run_api(project_root: Path) -> None:
+    """Launch the FastAPI search service."""
+    import uvicorn
+
+    app = create_app(project_root)
+    uvicorn.run(app, host="127.0.0.1", port=8000)
 
 
 def run_index(config, project_root: Path, *, rebuild: bool) -> None:
