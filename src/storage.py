@@ -97,6 +97,7 @@ class PageStorage:
             logger.info("Updating URL mapping.")
 
         if not html_preexisted:
+            raw_html_path.parent.mkdir(parents=True, exist_ok=True)
             raw_html_path.write_text(html_text, encoding="utf-8")
 
         record = PageRecord(

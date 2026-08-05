@@ -37,6 +37,7 @@ class PageIndexer:
         with self._connect() as connection:
             self._ensure_fts(connection)
             self._ensure_index_state(connection)
+            self._repair_fts_if_stale(connection)
             fts_pages = self._count_fts(connection)
         fts_seconds = time.perf_counter() - fts_start
 
@@ -154,6 +155,15 @@ class PageIndexer:
             FROM pages
             """
         )
+
+    def _repair_fts_if_stale(self, connection: sqlite3.Connection) -> None:
+        pages_row = connection.execute("SELECT COUNT(*) AS count FROM pages").fetchone()
+        pages_count = int(pages_row["count"]) if pages_row is not None else 0
+        indexed_row = connection.execute("SELECT COUNT(*) AS count FROM pages_fts_docsize").fetchone()
+        indexed_count = int(indexed_row["count"]) if indexed_row is not None else 0
+        if indexed_count < pages_count:
+            logger.info("FTS index is missing %s row(s); rebuilding.", pages_count - indexed_count)
+            connection.execute("INSERT INTO pages_fts(pages_fts) VALUES ('rebuild')")
 
     def _count_fts(self, connection: sqlite3.Connection) -> int:
         row = connection.execute("SELECT COUNT(*) AS count FROM pages_fts").fetchone()

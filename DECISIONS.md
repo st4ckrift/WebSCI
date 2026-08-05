@@ -21,3 +21,26 @@ SQLite FTS5 synchronization uses triggers on the existing `pages` table.
 
 Reason:
 Triggers keep `pages_fts` current whenever storage inserts, updates, or deletes a page without pushing indexing-specific writes into the storage layer. Chroma synchronization remains explicit in `src/indexer.py` because vector embeddings are expensive and should run in configurable batches.
+
+## Phase 8 FTS population repair (Phase 9)
+
+External-content FTS5 tables created after `pages` rows already exist are not populated by triggers, which only index future writes. The incremental `index` command therefore repairs the FTS index when it is stale.
+
+Policy:
+- After ensuring the FTS table and triggers, compare `pages_fts_docsize` (rows with a populated document size) against `COUNT(*) FROM pages`.
+- Rebuild only when indexed rows are fewer than content rows: `INSERT INTO pages_fts(pages_fts) VALUES ('rebuild')`.
+
+Reason:
+`pages_fts_docsize` is a reliable population signal (0 when the index is empty, equal to the page count when fully indexed), unlike `integrity-check`, `MATCH '*'`, or shadow index row counts, which do not distinguish an empty index. This avoids rebuilding on every `index` run while still healing first-create and legacy-broken states, keeping triggers as the ongoing synchronization mechanism.
+
+## Phase 9.2 snippet anchoring
+
+Snippets anchor on the best query match rather than the document start.
+
+Policy:
+- Search for the full phrase first, then individual terms (longest first), taking the earliest hit.
+- If a match exists beyond half the snippet length, start the window at the match offset minus a quarter of the length and snap to the next word boundary, prefixing `...`.
+- If no term matches the text, fall back to the document beginning.
+
+Reason:
+FTS hits frequently occur hundreds of characters into long documentation pages. Anchoring on the document start produced snippets that never showed the matched term, so keyword results looked unrelated to the query.

@@ -12,6 +12,7 @@ from src.frontier import Frontier
 from src.indexer import PageIndexer
 from src.logging_utils import configure_logging, get_logger
 from src.scraper import Scraper
+from src.search import HybridSearchEngine
 from src.storage import PageRecord, PageStorage, SavePageResult
 
 logger = get_logger(__name__)
@@ -27,6 +28,7 @@ def main() -> int:
     configure_logging()
     args = sys.argv[1:]
     valid_compare = len(args) >= 1 and args[0] == "compare-render"
+    valid_search = len(args) >= 1 and args[0] == "search"
     if args and args not in (
         ["config"],
         ["frontier-demo"],
@@ -35,8 +37,8 @@ def main() -> int:
         ["storage-demo"],
         ["index"],
         ["reindex"],
-    ) and not valid_compare:
-        print("Usage: python main.py [config|frontier-demo|crawl|crawl-demo|storage-demo|index|reindex|compare-render [url]]")
+    ) and not valid_compare and not valid_search:
+        print("Usage: python main.py [config|frontier-demo|crawl|crawl-demo|storage-demo|index|reindex|search \"query\"|compare-render [url]]")
         return 1
 
     config_path = Path(__file__).resolve().parent / "config.yaml"
@@ -64,6 +66,25 @@ def main() -> int:
 
     if args == ["reindex"]:
         run_index(config, config_path.parent, rebuild=True)
+        return 0
+
+    if valid_search:
+        top_k = None
+        query_parts = list(args[1:])
+        if "--k" in query_parts:
+            flag_index = query_parts.index("--k")
+            if flag_index + 1 < len(query_parts):
+                try:
+                    top_k = int(query_parts[flag_index + 1])
+                except ValueError:
+                    top_k = None
+                del query_parts[flag_index : flag_index + 2]
+        query = " ".join(query_parts).strip()
+        if not query:
+            print("Search query cannot be empty.")
+            print('Usage: python main.py search "your query" [--k N]')
+            return 2
+        run_search(config, config_path.parent, query, top_k=top_k)
         return 0
 
     if valid_compare:
@@ -584,6 +605,120 @@ def print_raw_directory(raw_dir: Path) -> None:
         relative = path.relative_to(raw_dir)
         suffix = "/" if path.is_dir() else ""
         print(f"{relative.as_posix()}{suffix}")
+
+
+
+def run_search(config, project_root: Path, query: str, *, top_k: int | None = None) -> None:
+    engine = HybridSearchEngine(
+        config,
+        project_root / "data" / "db.sqlite",
+        project_root / "chroma_db",
+    )
+    try:
+        run = engine.search(query, top_k=top_k)
+    except Exception as exc:
+        print(f"Search failed: {exc}")
+        return
+
+    if not run.results:
+        print("No matching results found.")
+        return
+
+    separator = "=" * 60
+    print()
+    print(separator)
+    print(f"Query: {safe_output(run.query)}")
+    print(separator)
+    print()
+    print("FTS candidates:")
+    print_search_table(
+        [(c.url, c.title, _sci(c.bm25_score)) for c in run.fts_candidates],
+        ("URL", "Title", "BM25"),
+    )
+    print()
+    print("Semantic candidates:")
+    print_search_table(
+        [(c.url, c.metadata.get("title", ""), f"{c.similarity_score:.4f}") for c in run.semantic_candidates],
+        ("URL", "Title", "Similarity"),
+    )
+    print()
+    print_rrf_table(run.results)
+    print()
+    for index, result in enumerate(run.results, start=1):
+        print(separator)
+        print(f"Result #{index}")
+        print()
+        print("Title:")
+        print(safe_output(result.title))
+        print()
+        print("URL:")
+        print(safe_output(result.url))
+        print()
+        print("RRF Score:")
+        print(f"{result.fused_score:.6f}")
+        print()
+        print("FTS Rank:")
+        print(result.fts_rank if result.fts_rank is not None else "-")
+        print()
+        print("BM25:")
+        print(_sci(result.keyword_score) if result.keyword_score is not None else "-")
+        print()
+        print("Vector Rank:")
+        print(result.vector_rank if result.vector_rank is not None else "-")
+        print()
+        print("Similarity:")
+        print(f"{result.semantic_score:.4f}" if result.semantic_score is not None else "-")
+        print()
+        print("Snippet:")
+        print(safe_output(result.snippet))
+        print()
+    print(separator)
+    print()
+    print("Timing:")
+    model_label = "cached" if run.model_load_seconds == 0.0 else "loaded"
+    print(f"Embedding model load : {run.model_load_seconds * 1000:8.1f} ms ({model_label})")
+    print(f"FTS search           : {run.fts_seconds * 1000:8.1f} ms")
+    print(f"Vector search        : {run.semantic_seconds * 1000:8.1f} ms")
+    print(f"Fusion               : {run.fusion_seconds * 1000:8.1f} ms")
+    print(f"Snippet generation   : {run.snippet_seconds * 1000:8.1f} ms")
+    print(f"Total                : {run.total_seconds * 1000:8.1f} ms")
+
+
+def print_search_table(rows, headers) -> None:
+    if not rows:
+        print("(no rows)")
+        return
+    widths = [len(header) for header in headers]
+    for row in rows:
+        for index, value in enumerate(row):
+            widths[index] = max(widths[index], len(str(value)))
+    def format_row(values) -> str:
+        return " | ".join(str(value).ljust(widths[index]) for index, value in enumerate(values))
+    print(format_row(headers))
+    print("-+-".join("-" * width for width in widths))
+    for row in rows:
+        print(format_row(row))
+
+
+def print_rrf_table(results) -> None:
+    separator = "=" * 60
+    url_width = max(len(result.url) for result in results) + 4
+    print(separator)
+    print("Reciprocal Rank Fusion (k = 60)")
+    print()
+    print(f"Rank {'URL':<{url_width}} {'FTS':>4} {'Vector':>7} {'RRF':>10}")
+    print("-" * 60)
+    for index, result in enumerate(results, start=1):
+        fts = str(result.fts_rank) if result.fts_rank is not None else "-"
+        vector = str(result.vector_rank) if result.vector_rank is not None else "-"
+        print(f"{index:<4} {result.url:<{url_width}} {fts:>4} {vector:>7} {result.fused_score:>10.6f}")
+    print(separator)
+
+
+def _sci(value: float | None) -> str:
+    if value is None:
+        return "-"
+    return f"{value:.3e}"
 
 
 if __name__ == "__main__":
