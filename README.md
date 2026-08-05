@@ -88,6 +88,68 @@ python main.py compare-render
 python main.py compare-render https://quotes.toscrape.com/js/
 ```
 
+### Run the Crawl Management API
+
+The API service exposes crawl jobs, crawl results, indexed documents, and the hybrid search engine.
+
+```powershell
+python main.py api
+```
+
+Service: `http://127.0.0.1:8000`
+
+#### Crawl Management
+
+Start a crawl:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/crawl -ContentType "application/json" -Body '{"seeds":["https://docs.python.org/3/","https://fastapi.tiangolo.com/"]}'
+```
+
+Only one crawl may run at a time; a second `POST /crawl` returns `409`. Seeds are validated:
+empty lists, malformed URLs, unsupported schemes, and domains outside `config.yaml`'s
+`allowed_domains` are rejected with `400`.
+
+Check crawl status:
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8000/crawl/{job_id}
+```
+
+List crawl jobs (newest first):
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8000/crawl
+```
+
+Inspect crawl results (indexed, duplicate, failed, and skipped URL lists; never raw HTML):
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8000/crawl/{job_id}/results
+```
+
+#### Indexed Documents
+
+List indexed documents with pagination:
+
+```powershell
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/documents?page=1&page_size=20"
+```
+
+Fetch a document's extracted text and metadata (never raw HTML):
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8000/documents/{id}
+```
+
+#### Search
+
+```powershell
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/search?q=async&k=5"
+Invoke-RestMethod -Uri http://127.0.0.1:8000/health
+Invoke-RestMethod -Uri http://127.0.0.1:8000/stats
+```
+
 ## Project Layout
 
 ```text
@@ -104,6 +166,7 @@ webcrawler-indexer/
     ├── config.py
     ├── frontier.py
     ├── crawler.py
+    ├── crawl_manager.py
     ├── scraper.py
     ├── storage.py
     ├── indexer.py
@@ -125,4 +188,3 @@ webcrawler-indexer/
 - Crawl state is persisted under `data/db.sqlite`.
 - Raw HTML and metadata are written under `data/raw/`.
 - Later phases will add indexing, embeddings, search, and API layers.
-

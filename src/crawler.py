@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Awaitable, Callable, Protocol
 from typing import cast
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
@@ -72,6 +72,16 @@ class CrawlRecord:
     frontier_url: str
     page_record: PageRecord | None
     scrape_result: ScrapeResult
+
+
+@dataclass(frozen=True)
+class CrawlEvent:
+    """Lifecycle event emitted while a crawl runs."""
+
+    kind: str  # one of: fetching, indexed, duplicate, skipped, failed
+    url: str
+    reason: str | None = None
+    title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -338,6 +348,7 @@ async def crawl_pending_urls(
     *,
     max_pages: int | None = None,
     progress_interval: int = 25,
+    on_event: Callable[[CrawlEvent], Awaitable[None]] | None = None,
 ) -> CrawlReport:
     started = False
     processed_count = 0
@@ -370,6 +381,8 @@ async def crawl_pending_urls(
             entry = batch[0]
             logger.info("Fetching:")
             logger.info("%s", entry.url)
+            if on_event is not None:
+                await on_event(CrawlEvent(kind="fetching", url=entry.url))
 
             try:
                 result = await fetcher.fetch(entry.url)
@@ -397,8 +410,32 @@ async def crawl_pending_urls(
                     stored_count += 1
                     if storage_result.duplicate:
                         duplicate_count += 1
+                        if on_event is not None:
+                            await on_event(
+                                CrawlEvent(
+                                    kind="duplicate",
+                                    url=storage_result.page.url,
+                                    title=storage_result.page.title,
+                                )
+                            )
+                    elif on_event is not None:
+                        await on_event(
+                            CrawlEvent(
+                                kind="indexed",
+                                url=storage_result.page.url,
+                                title=storage_result.page.title,
+                            )
+                        )
                     logger.info("Saved HTML:")
                     logger.info("%s", storage_result.page.raw_html_path)
+                elif on_event is not None:
+                    await on_event(
+                        CrawlEvent(
+                            kind="skipped",
+                            url=result.final_url,
+                            reason="extraction_below_min_text_length",
+                        )
+                    )
                 frontier.mark_done(entry.url, "done")
                 records.append(CrawlRecord(frontier_url=entry.url, page_record=page_record, scrape_result=scrape_result))
                 processed_count += 1
@@ -414,6 +451,11 @@ async def crawl_pending_urls(
                 logger.warning("Retry count: %s", updated.retry_count)
                 failed_count += 1
                 processed_count += 1
+                if on_event is not None:
+                    if exc.category == "robots_disallowed":
+                        await on_event(CrawlEvent(kind="skipped", url=entry.url, reason="robots_disallowed"))
+                    else:
+                        await on_event(CrawlEvent(kind="failed", url=entry.url, reason=exc.category))
                 if progress_interval > 0 and processed_count % progress_interval == 0:
                     _log_progress(frontier, processed_count)
     finally:

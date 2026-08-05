@@ -1,4 +1,4 @@
-"""FastAPI service exposing the hybrid search engine."""
+"""FastAPI service exposing crawl management, indexed documents, and search."""
 from __future__ import annotations
 
 import logging
@@ -10,8 +10,10 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from src.config import AppConfig, load_config
+from src.crawl_manager import CrawlAlreadyRunningError, CrawlManager, CrawlManagerError
 from src.indexer import COLLECTION_NAME
 from src.logging_utils import configure_logging, get_logger
 from src.search import HybridSearchEngine, SearchError
@@ -25,10 +27,15 @@ DEFAULT_K = 10
 class ApiState:
     """Runtime state shared across requests."""
 
-    def __init__(self, config: AppConfig, engine: HybridSearchEngine, project_root: Path):
+    def __init__(self, config: AppConfig, engine: HybridSearchEngine, manager: CrawlManager, project_root: Path):
         self.config = config
         self.engine = engine
+        self.manager = manager
         self.project_root = project_root
+
+
+class CrawlRequest(BaseModel):
+    seeds: list[str]
 
 
 def _build_engine(project_root: Path) -> HybridSearchEngine:
@@ -87,7 +94,8 @@ def create_app(project_root: str | Path) -> FastAPI:
         configure_logging()
         config = load_config(root / "config.yaml")
         engine = _build_engine(root)
-        app.state.api = ApiState(config=config, engine=engine, project_root=root)
+        manager = CrawlManager(config, root)
+        app.state.api = ApiState(config=config, engine=engine, manager=manager, project_root=root)
         logger.info("Search API started (version=%s, model=%s).", API_VERSION, config.embedding_model)
         yield
 
@@ -143,6 +151,59 @@ def create_app(project_root: str | Path) -> FastAPI:
                 "max_pages": state.config.max_pages,
             },
         }
+
+    @app.post("/crawl")
+    async def start_crawl(request: Request, body: CrawlRequest) -> JSONResponse:
+        state: ApiState = request.app.state.api
+        try:
+            job = state.manager.start_crawl(body.seeds)
+        except CrawlAlreadyRunningError as exc:
+            raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
+        except CrawlManagerError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        logger.info("POST /crawl job_id=%s status=%s", job.job_id, job.status)
+        return JSONResponse(content={"job_id": job.job_id, "status": job.status})
+
+    @app.get("/crawl/{job_id}")
+    async def crawl_status(request: Request, job_id: str) -> dict[str, Any]:
+        state: ApiState = request.app.state.api
+        job = state.manager.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail={"error": f"Unknown crawl job: {job_id}"})
+        return job.to_dict()
+
+    @app.get("/crawl")
+    async def list_crawl_jobs(request: Request) -> dict[str, Any]:
+        state: ApiState = request.app.state.api
+        jobs = state.manager.list_jobs()
+        return {"jobs": [job.to_dict() for job in jobs], "count": len(jobs)}
+
+    @app.get("/crawl/{job_id}/results")
+    async def crawl_results(request: Request, job_id: str) -> dict[str, Any]:
+        state: ApiState = request.app.state.api
+        results = state.manager.get_results(job_id)
+        if results is None:
+            raise HTTPException(status_code=404, detail={"error": f"Unknown crawl job: {job_id}"})
+        return results
+
+    @app.get("/documents")
+    async def list_documents(
+        request: Request,
+        page: int = Query(1, ge=1, description="Page number, starting at 1"),
+        page_size: int = Query(20, ge=1, le=100, description="Number of documents per page (max 100)"),
+    ) -> dict[str, Any]:
+        state: ApiState = request.app.state.api
+        total = state.manager.count_documents()
+        items = state.manager.list_documents(page=page, page_size=page_size)
+        return {"total": total, "page": page, "page_size": page_size, "items": items}
+
+    @app.get("/documents/{document_id}")
+    async def document_details(request: Request, document_id: int) -> dict[str, Any]:
+        state: ApiState = request.app.state.api
+        document = state.manager.get_document(document_id)
+        if document is None:
+            raise HTTPException(status_code=404, detail={"error": f"Unknown document: {document_id}"})
+        return document
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
