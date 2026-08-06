@@ -1,10 +1,10 @@
 import sqlite3
 from pathlib import Path
-from typing import Any
 
 from src.logging_utils import get_logger
 
 logger = get_logger(__name__)
+
 
 class MetricsRegistry:
     def __init__(self, db_path: str | Path):
@@ -19,14 +19,12 @@ class MetricsRegistry:
     def _initialize_db(self):
         with self._connect() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute(
-                """
+            connection.execute("""
                 CREATE TABLE IF NOT EXISTS application_metrics (
                     key TEXT PRIMARY KEY,
                     value REAL NOT NULL DEFAULT 0.0
                 )
-                """
-            )
+                """)
 
     def inc(self, key: str, amount: float = 1.0):
         with self._connect() as connection:
@@ -59,9 +57,11 @@ class MetricsRegistry:
         with self._connect() as connection:
             try:
                 # 1. Fetch latency counters and explicit errors
-                rows = connection.execute("SELECT key, value FROM application_metrics").fetchall()
+                rows = connection.execute(
+                    "SELECT key, value FROM application_metrics"
+                ).fetchall()
                 raw = {r["key"]: r["value"] for r in rows}
-                
+
                 # 2. Derive main counts from jobs
                 job_aggs = connection.execute("""
                     SELECT 
@@ -87,25 +87,36 @@ class MetricsRegistry:
                     raw["pages_updated"] = 0
                     raw["unchanged_pages"] = 0
                     raw["duplicates"] = 0
-                    
+
                 # 3. Frontier stats (pages discovered, retries)
-                fc = connection.execute("SELECT COUNT(*) as discovered, SUM(retry_count) as retries FROM frontier").fetchone()
+                fc = connection.execute(
+                    "SELECT COUNT(*) as discovered, SUM(retry_count) as retries FROM frontier"
+                ).fetchone()
                 if fc:
                     raw["pages_discovered"] = fc["discovered"] or 0
                     raw["retry_count"] = fc["retries"] or 0
                 else:
                     raw["pages_discovered"] = 0
                     raw["retry_count"] = 0
-                    
+
             except sqlite3.OperationalError:
                 pass
-        
+
         metrics = {}
-        for k in ["pages_discovered", "pages_fetched", "pages_indexed", "pages_updated", 
-                  "unchanged_pages", "duplicates", "robots_blocked", "http_errors", 
-                  "network_errors", "retry_count"]:
+        for k in [
+            "pages_discovered",
+            "pages_fetched",
+            "pages_indexed",
+            "pages_updated",
+            "unchanged_pages",
+            "duplicates",
+            "robots_blocked",
+            "http_errors",
+            "network_errors",
+            "retry_count",
+        ]:
             metrics[k] = int(raw.get(k, 0))
-            
+
         def compute_avg_ms(prefix: str) -> float:
             count = raw.get(f"{prefix}_count", 0)
             total_sum = raw.get(f"{prefix}_sum", 0)
@@ -118,6 +129,6 @@ class MetricsRegistry:
         metrics["avg_indexing_ms"] = compute_avg_ms("index_latency")
         return metrics
 
+
 def get_metrics_registry(project_root: str | Path) -> MetricsRegistry:
     return MetricsRegistry(Path(project_root) / "data" / "db.sqlite")
-

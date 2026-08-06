@@ -1,4 +1,5 @@
 """Hybrid search engine combining SQLite FTS5 keyword search and Chroma vector search."""
+
 from __future__ import annotations
 
 import re
@@ -133,7 +134,9 @@ class HybridSearchEngine:
             logger.info("Running semantic search...")
             model_cached = self._model is not None
             semantic_start = time.perf_counter()
-            semantic_candidates = self._semantic_search(normalized_query, top_k * SEMANTIC_MULTIPLIER)
+            semantic_candidates = self._semantic_search(
+                normalized_query, top_k * SEMANTIC_MULTIPLIER
+            )
             semantic_seconds = time.perf_counter() - semantic_start
             model_load_seconds = 0.0 if model_cached else self._model_load_seconds
 
@@ -164,7 +167,9 @@ class HybridSearchEngine:
             total_seconds=total_seconds,
         )
 
-    def _query_has_indexed_term(self, connection: sqlite3.Connection, query: str) -> bool:
+    def _query_has_indexed_term(
+        self, connection: sqlite3.Connection, query: str
+    ) -> bool:
         table_exists = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pages_fts'"
         ).fetchone()
@@ -182,7 +187,9 @@ class HybridSearchEngine:
                 return True
         return False
 
-    def _keyword_search(self, connection: sqlite3.Connection, query: str, limit: int) -> list[FtsCandidate]:
+    def _keyword_search(
+        self, connection: sqlite3.Connection, query: str, limit: int
+    ) -> list[FtsCandidate]:
         match_expression = self._build_match_expression(query)
         if not match_expression:
             return []
@@ -230,7 +237,9 @@ class HybridSearchEngine:
         candidates = []
         for index, url in enumerate(ids[0]):
             distance = float(distances[index])
-            metadata = dict(metadatas[index]) if metadatas and index < len(metadatas) else {}
+            metadata = (
+                dict(metadatas[index]) if metadatas and index < len(metadatas) else {}
+            )
             candidates.append(
                 SemanticCandidate(
                     url=url,
@@ -281,7 +290,9 @@ class HybridSearchEngine:
             if entry["semantic_score"] is None:
                 entry["semantic_score"] = candidate.similarity_score
 
-        return sorted(fused.values(), key=lambda entry: entry["fused_score"], reverse=True)[:limit]
+        return sorted(
+            fused.values(), key=lambda entry: entry["fused_score"], reverse=True
+        )[:limit]
 
     def _build_results(
         self,
@@ -291,7 +302,9 @@ class HybridSearchEngine:
     ) -> list[SearchResult]:
         results = []
         for entry in ranked_entries:
-            snippet = make_snippet(entry["text"] or self._fetch_text(connection, entry["url"]), query)
+            snippet = make_snippet(
+                entry["text"] or self._fetch_text(connection, entry["url"]), query
+            )
             results.append(
                 SearchResult(
                     url=entry["url"],
@@ -308,7 +321,9 @@ class HybridSearchEngine:
 
     @staticmethod
     def _fetch_text(connection: sqlite3.Connection, url: str) -> str:
-        row = connection.execute("SELECT text FROM pages WHERE url = ?", (url,)).fetchone()
+        row = connection.execute(
+            "SELECT text FROM pages WHERE url = ?", (url,)
+        ).fetchone()
         return row["text"] if row is not None else ""
 
     @staticmethod
@@ -345,12 +360,16 @@ class HybridSearchEngine:
             try:
                 import chromadb
             except ImportError as exc:
-                raise SearchError("chromadb is required. Run: python -m pip install -r requirements.txt") from exc
+                raise SearchError(
+                    "chromadb is required. Run: python -m pip install -r requirements.txt"
+                ) from exc
             client = chromadb.PersistentClient(path=str(self.chroma_path))
             try:
                 self._collection = client.get_collection(name=COLLECTION_NAME)
             except Exception as exc:
-                raise SearchError("Chroma collection not found. Run: python main.py index first.") from exc
+                raise SearchError(
+                    "Chroma collection not found. Run: python main.py index first."
+                ) from exc
         return self._collection
 
     def _connect(self) -> sqlite3.Connection:
@@ -377,7 +396,9 @@ def make_snippet(text: str, query: str, max_chars: int = SNIPPET_LENGTH) -> str:
         else:
             for term in sorted(terms, key=len, reverse=True):
                 position = lower.find(term)
-                if position != -1 and (match_position == -1 or position < match_position):
+                if position != -1 and (
+                    match_position == -1 or position < match_position
+                ):
                     match_position = position
 
     if match_position < 0:
@@ -390,14 +411,17 @@ def make_snippet(text: str, query: str, max_chars: int = SNIPPET_LENGTH) -> str:
     else:
         start = match_position - max_chars // 4
         boundary = cleaned.find(" ", start)
-        if boundary == -1 or boundary + 1 >= len(cleaned) or boundary + 1 > match_position:
+        if (
+            boundary == -1
+            or boundary + 1 >= len(cleaned)
+            or boundary + 1 > match_position
+        ):
             start = match_position
             prefix = "..."
         else:
             start = boundary + 1
             prefix = "..."
-        if start > match_position:
-            start = match_position
+        start = min(start, match_position)
 
     end = min(len(cleaned), start + max_chars - len(prefix))
     if end < len(cleaned):

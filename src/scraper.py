@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable
 
 import trafilatura
 from bs4 import BeautifulSoup
@@ -42,7 +42,9 @@ class Scraper:
     def __init__(self, config: AppConfig):
         self.config = config
 
-    def scrape(self, *, url: str, html_text: str, depth: int, frontier: Frontier) -> ScrapeResult:
+    def scrape(
+        self, *, url: str, html_text: str, depth: int, frontier: Frontier
+    ) -> ScrapeResult:
         page = self._extract_page(url=url, html_text=html_text)
         if page is None:
             text_length = 0
@@ -55,9 +57,7 @@ class Scraper:
         logger.info("%s characters", text_length)
 
         if page is None or text_length < self.config.scraper.min_text_length:
-            reason = (
-                f"Skipped extraction: text length {text_length} < min_text_length {self.config.scraper.min_text_length}"
-            )
+            reason = f"Skipped extraction: text length {text_length} < min_text_length {self.config.scraper.min_text_length}"
             logger.warning(reason)
             logger.info("Discovered links:")
             logger.info("0")
@@ -84,7 +84,9 @@ class Scraper:
             try:
                 result = frontier.add(href, depth=depth + 1, base_url=url)
             except FrontierError as exc:
-                result = AddResult("rejected_invalid", None, f"Rejected (invalid): {href} ({exc})")
+                result = AddResult(
+                    "rejected_invalid", None, f"Rejected (invalid): {href} ({exc})"
+                )
 
             if result.outcome == "inserted":
                 accepted_results.append(result)
@@ -102,7 +104,11 @@ class Scraper:
 
         return ScrapeResult(
             page=page,
-            links=[result.normalized_url for result in accepted_results if result.normalized_url is not None],
+            links=[
+                result.normalized_url
+                for result in accepted_results
+                if result.normalized_url is not None
+            ],
             discovered_count=len(discovered_hrefs),
             accepted_count=len(accepted_results),
             rejected_count=len(rejected_results),

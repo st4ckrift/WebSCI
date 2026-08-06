@@ -1,13 +1,16 @@
 import logging
-from datetime import datetime, UTC
+from datetime import UTC, datetime
+
 
 class StructuredFormatter(logging.Formatter):
     def format(self, record):
-        timestamp = datetime.fromtimestamp(record.created, UTC).strftime("%Y-%m-%d %H:%M:%S")
+        timestamp = datetime.fromtimestamp(record.created, UTC).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
         level = record.levelname[:4].upper().ljust(5)
-        
-        comp = record.name.split('.')[-1]
-        
+
+        comp = record.name.split(".")[-1]
+
         # Determine component mapping for cleaner output if desired, or just use the module name
         if comp == "api":
             comp = "api"
@@ -27,15 +30,14 @@ class StructuredFormatter(logging.Formatter):
             comp = "manager"
         elif comp == "maintenance":
             comp = "maintenance"
-        else:
-            comp = comp
 
         comp = comp.ljust(8)
-        
+
         # Prevent some duplicate / repetitive info if needed by logic
         msg = record.getMessage()
-        
+
         return f"[{timestamp}] {level} {comp} {msg}"
+
 
 class DeduplicateFilter(logging.Filter):
     def __init__(self):
@@ -49,12 +51,13 @@ class DeduplicateFilter(logging.Filter):
         self.last_log = msg
         return True
 
+
 def configure_logging(level: int = logging.INFO) -> None:
     # Clear existing handlers
     root = logging.getLogger()
     for h in root.handlers[:]:
         root.removeHandler(h)
-        
+
     handler = logging.StreamHandler()
     handler.setFormatter(StructuredFormatter())
     handler.addFilter(DeduplicateFilter())
@@ -64,6 +67,7 @@ def configure_logging(level: int = logging.INFO) -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("sentence_transformers").setLevel(logging.WARNING)
+
 
 def get_logger(name: str) -> logging.Logger:
     return logging.getLogger(name)

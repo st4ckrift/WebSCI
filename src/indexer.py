@@ -48,7 +48,7 @@ class PageIndexer:
         chroma_documents = self.count_chroma_documents()
         total_seconds = time.perf_counter() - start
         registry = get_metrics_registry(self.db_path.parent.parent)
-        registry.observe_latency('index', total_seconds)
+        registry.observe_latency("index", total_seconds)
         return IndexReport(
             fts_pages=fts_pages,
             embedded_pages=embedded_pages,
@@ -77,7 +77,7 @@ class PageIndexer:
         chroma_documents = self.count_chroma_documents()
         total_seconds = time.perf_counter() - start
         registry = get_metrics_registry(self.db_path.parent.parent)
-        registry.observe_latency('index', total_seconds)
+        registry.observe_latency("index", total_seconds)
         return IndexReport(
             fts_pages=fts_pages,
             embedded_pages=embedded_pages,
@@ -109,8 +109,7 @@ class PageIndexer:
         return connection
 
     def _ensure_fts(self, connection: sqlite3.Connection) -> None:
-        connection.execute(
-            """
+        connection.execute("""
             CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts
             USING fts5(
                 title,
@@ -118,10 +117,8 @@ class PageIndexer:
                 content='pages',
                 content_rowid='rowid'
             )
-            """
-        )
-        connection.executescript(
-            """
+            """)
+        connection.executescript("""
             CREATE TRIGGER IF NOT EXISTS pages_ai AFTER INSERT ON pages BEGIN
                 INSERT INTO pages_fts(rowid, title, text)
                 SELECT new.rowid, new.title, new.text WHERE new.deleted = 0;
@@ -139,37 +136,37 @@ class PageIndexer:
                 INSERT INTO pages_fts(rowid, title, text)
                 SELECT new.rowid, new.title, new.text WHERE new.deleted = 0;
             END;
-            """
-        )
+            """)
 
     def _clear_fts(self, connection: sqlite3.Connection) -> None:
-        connection.executescript(
-            """
+        connection.executescript("""
             DROP TRIGGER IF EXISTS pages_ai;
             DROP TRIGGER IF EXISTS pages_ad;
             DROP TRIGGER IF EXISTS pages_au;
             DROP TABLE IF EXISTS pages_fts;
-            """
-        )
+            """)
 
     def _rebuild_fts(self, connection: sqlite3.Connection) -> None:
         connection.execute("INSERT INTO pages_fts(pages_fts) VALUES ('delete-all')")
-        connection.execute(
-            """
+        connection.execute("""
             INSERT INTO pages_fts(rowid, title, text)
             SELECT rowid, title, text
             FROM pages
             WHERE deleted = 0
-            """
-        )
+            """)
 
     def _repair_fts_if_stale(self, connection: sqlite3.Connection) -> None:
         pages_row = connection.execute("SELECT COUNT(*) AS count FROM pages").fetchone()
         pages_count = int(pages_row["count"]) if pages_row is not None else 0
-        indexed_row = connection.execute("SELECT COUNT(*) AS count FROM pages_fts_docsize").fetchone()
+        indexed_row = connection.execute(
+            "SELECT COUNT(*) AS count FROM pages_fts_docsize"
+        ).fetchone()
         indexed_count = int(indexed_row["count"]) if indexed_row is not None else 0
         if indexed_count < pages_count:
-            logger.info("FTS index is missing %s row(s); rebuilding.", pages_count - indexed_count)
+            logger.info(
+                "FTS index is missing %s row(s); rebuilding.",
+                pages_count - indexed_count,
+            )
             connection.execute("INSERT INTO pages_fts(pages_fts) VALUES ('rebuild')")
 
     def _count_fts(self, connection: sqlite3.Connection) -> int:
@@ -177,15 +174,13 @@ class PageIndexer:
         return int(row["count"] if row is not None else 0)
 
     def _ensure_index_state(self, connection: sqlite3.Connection) -> None:
-        connection.execute(
-            """
+        connection.execute("""
             CREATE TABLE IF NOT EXISTS page_index_state (
                 url TEXT PRIMARY KEY,
                 content_hash TEXT NOT NULL,
                 indexed_at TIMESTAMP NOT NULL
             )
-            """
-        )
+            """)
 
     def _sync_embeddings(self, *, rebuild: bool) -> int:
         self.chroma_path.mkdir(parents=True, exist_ok=True)
@@ -195,7 +190,10 @@ class PageIndexer:
         if stale_urls:
             collection.delete(ids=stale_urls)
             with self._connect() as connection:
-                connection.executemany("DELETE FROM page_index_state WHERE url = ?", [(url,) for url in stale_urls])
+                connection.executemany(
+                    "DELETE FROM page_index_state WHERE url = ?",
+                    [(url,) for url in stale_urls],
+                )
 
         if not pages:
             logger.info("No new or changed pages to embed.")
@@ -206,12 +204,16 @@ class PageIndexer:
         model = self._load_embedding_model()
         embedded_count = 0
         batch_size = self.config.indexing.embedding_batch_size
-        for batch_number, offset in enumerate(range(0, len(pages), batch_size), start=1):
+        for batch_number, offset in enumerate(
+            range(0, len(pages), batch_size), start=1
+        ):
             batch = pages[offset : offset + batch_size]
             logger.info("Batch %s:", batch_number)
             logger.info("%s pages", len(batch))
             documents = [row["text"] for row in batch]
-            embeddings = model.encode(documents, batch_size=batch_size, show_progress_bar=False).tolist()
+            embeddings = model.encode(
+                documents, batch_size=batch_size, show_progress_bar=False
+            ).tolist()
             ids = [row["url"] for row in batch]
             metadatas = [
                 {
@@ -221,7 +223,9 @@ class PageIndexer:
                 }
                 for row in batch
             ]
-            collection.upsert(ids=ids, documents=documents, metadatas=metadatas, embeddings=embeddings)
+            collection.upsert(
+                ids=ids, documents=documents, metadatas=metadatas, embeddings=embeddings
+            )
             self._mark_indexed(batch)
             embedded_count += len(batch)
         return embedded_count
@@ -230,17 +234,14 @@ class PageIndexer:
         with self._connect() as connection:
             self._ensure_index_state(connection)
             if rebuild:
-                rows = connection.execute(
-                    """
+                rows = connection.execute("""
                     SELECT url, content_hash, title, text
                     FROM pages
                     WHERE deleted = 0
                     ORDER BY fetched_at ASC, url ASC
-                    """
-                ).fetchall()
+                    """).fetchall()
             else:
-                rows = connection.execute(
-                    """
+                rows = connection.execute("""
                     SELECT pages.url, pages.content_hash, pages.title, pages.text
                     FROM pages
                     LEFT JOIN page_index_state
@@ -248,22 +249,19 @@ class PageIndexer:
                     WHERE pages.deleted = 0 AND (page_index_state.url IS NULL
                         OR page_index_state.content_hash != pages.content_hash)
                     ORDER BY pages.fetched_at ASC, pages.url ASC
-                    """
-                ).fetchall()
+                    """).fetchall()
         return list(rows)
 
     def _stale_indexed_urls(self) -> list[str]:
         with self._connect() as connection:
             self._ensure_index_state(connection)
-            rows = connection.execute(
-                """
+            rows = connection.execute("""
                 SELECT page_index_state.url
                 FROM page_index_state
                 LEFT JOIN pages
                     ON pages.url = page_index_state.url
                 WHERE pages.url IS NULL OR pages.deleted = 1
-                """
-            ).fetchall()
+                """).fetchall()
         return [row["url"] for row in rows]
 
     def _mark_indexed(self, pages: list[sqlite3.Row]) -> None:
@@ -290,7 +288,7 @@ class PageIndexer:
         client = chromadb.PersistentClient(path=str(self.chroma_path))
         try:
             client.delete_collection(COLLECTION_NAME)
-        except Exception:
+        except Exception:  # noqa: BLE001
             return
 
     @staticmethod
@@ -298,7 +296,9 @@ class PageIndexer:
         try:
             import chromadb
         except ImportError as exc:
-            raise RuntimeError("chromadb is required for Phase 8. Run: python -m pip install -r requirements.txt") from exc
+            raise RuntimeError(
+                "chromadb is required for Phase 8. Run: python -m pip install -r requirements.txt"
+            ) from exc
         return chromadb
 
     def _load_embedding_model(self):

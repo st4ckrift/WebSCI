@@ -1,4 +1,5 @@
 """Crawl job management: lifecycle, persistence, and statistics."""
+
 from __future__ import annotations
 
 import asyncio
@@ -95,7 +96,11 @@ class CrawlJob:
             "seeds": list(self.seeds),
             "start_time": self.start_time,
             "end_time": self.end_time,
-            "duration_seconds": round(self.duration_seconds, 1) if self.duration_seconds is not None else None,
+            "duration_seconds": (
+                round(self.duration_seconds, 1)
+                if self.duration_seconds is not None
+                else None
+            ),
             "elapsed_seconds": round(elapsed, 1) if elapsed is not None else None,
             "current_url": self.current_url,
             "statistics": {
@@ -138,8 +143,7 @@ class CrawlManager:
 
     def _initialize_db(self) -> None:
         with self._connect() as connection:
-            connection.execute(
-                """
+            connection.execute("""
                 CREATE TABLE IF NOT EXISTS crawl_jobs (
                     job_id TEXT PRIMARY KEY,
                     status TEXT NOT NULL,
@@ -160,10 +164,8 @@ class CrawlManager:
                     updated_pages INTEGER NOT NULL DEFAULT 0,
                     unchanged_pages INTEGER NOT NULL DEFAULT 0
                 )
-                """
-            )
-            connection.execute(
-                """
+                """)
+            connection.execute("""
                 CREATE TABLE IF NOT EXISTS crawl_job_urls (
                     job_id TEXT NOT NULL,
                     url TEXT NOT NULL,
@@ -173,17 +175,31 @@ class CrawlManager:
                     stored_at TIMESTAMP,
                     PRIMARY KEY (job_id, url)
                 )
-                """
+                """)
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_crawl_job_urls_job_id ON crawl_job_urls(job_id)"
             )
-            connection.execute("CREATE INDEX IF NOT EXISTS idx_crawl_job_urls_job_id ON crawl_job_urls(job_id)")
-            connection.execute("CREATE INDEX IF NOT EXISTS idx_crawl_jobs_created_at ON crawl_jobs(created_at)")
-            table_info = [row["name"] for row in connection.execute("PRAGMA table_info(crawl_jobs)").fetchall()]
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_crawl_jobs_created_at ON crawl_jobs(created_at)"
+            )
+            table_info = [
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(crawl_jobs)"
+                ).fetchall()
+            ]
             if "new_pages" not in table_info:
-                connection.execute("ALTER TABLE crawl_jobs ADD COLUMN new_pages INTEGER NOT NULL DEFAULT 0")
+                connection.execute(
+                    "ALTER TABLE crawl_jobs ADD COLUMN new_pages INTEGER NOT NULL DEFAULT 0"
+                )
             if "updated_pages" not in table_info:
-                connection.execute("ALTER TABLE crawl_jobs ADD COLUMN updated_pages INTEGER NOT NULL DEFAULT 0")
+                connection.execute(
+                    "ALTER TABLE crawl_jobs ADD COLUMN updated_pages INTEGER NOT NULL DEFAULT 0"
+                )
             if "unchanged_pages" not in table_info:
-                connection.execute("ALTER TABLE crawl_jobs ADD COLUMN unchanged_pages INTEGER NOT NULL DEFAULT 0")
+                connection.execute(
+                    "ALTER TABLE crawl_jobs ADD COLUMN unchanged_pages INTEGER NOT NULL DEFAULT 0"
+                )
 
     def _recover_interrupted_jobs(self) -> None:
         with self._connect() as connection:
@@ -192,7 +208,10 @@ class CrawlManager:
             ).fetchall()
         for row in rows:
             self._mark_failed(row["job_id"], "interrupted by server restart")
-            logger.warning("Crawl job %s marked failed: interrupted by server restart", row["job_id"])
+            logger.warning(
+                "Crawl job %s marked failed: interrupted by server restart",
+                row["job_id"],
+            )
 
     # ------------------------------------------------------------- control
 
@@ -206,7 +225,9 @@ class CrawlManager:
         created_at = _utc_now()
         with self._start_lock:
             if self._active_task is not None and not self._active_task.done():
-                raise CrawlAlreadyRunningError("A crawl is already running. Only one crawl job may run at a time.")
+                raise CrawlAlreadyRunningError(
+                    "A crawl is already running. Only one crawl job may run at a time."
+                )
 
             with self._connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -214,7 +235,9 @@ class CrawlManager:
                     "SELECT job_id FROM crawl_jobs WHERE status IN ('queued', 'running') LIMIT 1"
                 ).fetchone()
                 if row is not None:
-                    raise CrawlAlreadyRunningError("A crawl is already running. Only one crawl job may run at a time.")
+                    raise CrawlAlreadyRunningError(
+                        "A crawl is already running. Only one crawl job may run at a time."
+                    )
                 connection.execute(
                     """
                     INSERT INTO crawl_jobs (
@@ -232,7 +255,9 @@ class CrawlManager:
             logger.info("Seeds: %s", ", ".join(validated_seeds))
 
             try:
-                self._active_task = asyncio.get_running_loop().create_task(self._run_job(job_id, validated_seeds))
+                self._active_task = asyncio.get_running_loop().create_task(
+                    self._run_job(job_id, validated_seeds)
+                )
             except Exception:
                 self._mark_failed(job_id, "failed to schedule crawl task")
                 self._active_task = None
@@ -246,7 +271,9 @@ class CrawlManager:
             self._active_task = None
             raise
         if job is None:
-            raise CrawlManagerError(f"Crawl job {job_id} could not be loaded after start.")
+            raise CrawlManagerError(
+                f"Crawl job {job_id} could not be loaded after start."
+            )
         return job
 
     def _resume_crawl(self, job_id: str) -> CrawlJob:
@@ -254,11 +281,15 @@ class CrawlManager:
         if job is None:
             raise CrawlManagerError(f"Unknown crawl job: {job_id}")
         if job.status not in ("failed",):
-            raise CrawlManagerError(f"Cannot resume job in status '{job.status}'. Only failed jobs can be resumed.")
+            raise CrawlManagerError(
+                f"Cannot resume job in status '{job.status}'. Only failed jobs can be resumed."
+            )
 
         with self._start_lock:
             if self._active_task is not None and not self._active_task.done():
-                raise CrawlAlreadyRunningError("A crawl is already running. Only one crawl job may run at a time.")
+                raise CrawlAlreadyRunningError(
+                    "A crawl is already running. Only one crawl job may run at a time."
+                )
 
             new_job_id = uuid.uuid4().hex
             created_at = _utc_now()
@@ -268,7 +299,9 @@ class CrawlManager:
                     "SELECT job_id FROM crawl_jobs WHERE status IN ('queued', 'running') LIMIT 1"
                 ).fetchone()
                 if row is not None:
-                    raise CrawlAlreadyRunningError("A crawl is already running. Only one crawl job may run at a time.")
+                    raise CrawlAlreadyRunningError(
+                        "A crawl is already running. Only one crawl job may run at a time."
+                    )
                 connection.execute(
                     """
                     INSERT INTO crawl_jobs (
@@ -351,16 +384,14 @@ class CrawlManager:
 
     def list_jobs(self) -> list[CrawlJob]:
         with self._connect() as connection:
-            rows = connection.execute(
-                """
+            rows = connection.execute("""
                 SELECT job_id, status, seeds, start_time, end_time, duration_seconds, current_url,
                        pages_discovered, pages_crawled, pages_indexed, duplicates, skipped, failed,
                        new_pages, updated_pages, unchanged_pages,
                        created_at, error
                 FROM crawl_jobs
                 ORDER BY created_at DESC, job_id DESC
-                """
-            ).fetchall()
+                """).fetchall()
         jobs = [self._row_to_job(row) for row in rows]
         for job in jobs:
             if job.status in ACTIVE_JOB_STATUSES:
@@ -395,7 +426,17 @@ class CrawlManager:
             if key not in results:
                 results[key] = []
             entry: dict[str, Any] = {"url": row["url"]}
-            if cat in (URL_CATEGORY_INDEXED, URL_CATEGORY_DUPLICATE, URL_CATEGORY_NEW, URL_CATEGORY_UPDATED, URL_CATEGORY_UNCHANGED) and row["title"]:
+            if (
+                cat
+                in (
+                    URL_CATEGORY_INDEXED,
+                    URL_CATEGORY_DUPLICATE,
+                    URL_CATEGORY_NEW,
+                    URL_CATEGORY_UPDATED,
+                    URL_CATEGORY_UNCHANGED,
+                )
+                and row["title"]
+            ):
                 entry["title"] = row["title"]
             if cat in (URL_CATEGORY_SKIPPED, URL_CATEGORY_FAILED) and row["reason"]:
                 entry["reason"] = row["reason"]
@@ -476,7 +517,9 @@ class CrawlManager:
 
     # ------------------------------------------------------------- running
 
-    async def _run_job(self, job_id: str, seeds: list[str], *, resume: bool = False) -> None:
+    async def _run_job(
+        self, job_id: str, seeds: list[str], *, resume: bool = False
+    ) -> None:
         try:
             await self._crawl(job_id, seeds, resume=resume)
         except asyncio.CancelledError:
@@ -488,7 +531,9 @@ class CrawlManager:
         finally:
             self._active_task = None
 
-    async def _crawl(self, job_id: str, seeds: list[str], *, resume: bool = False) -> None:
+    async def _crawl(
+        self, job_id: str, seeds: list[str], *, resume: bool = False
+    ) -> None:
         frontier = Frontier(self.config, self.db_path)
 
         if not resume:
@@ -509,28 +554,40 @@ class CrawlManager:
                 self._update_current_url(job_id, event.url)
                 return
             if event.kind == URL_CATEGORY_INDEXED:
-                self._record_url(job_id, event.url, URL_CATEGORY_INDEXED, title=event.title)
+                self._record_url(
+                    job_id, event.url, URL_CATEGORY_INDEXED, title=event.title
+                )
                 logger.info("Page indexed: %s", event.url)
             elif event.kind == URL_CATEGORY_NEW:
                 self._record_url(job_id, event.url, URL_CATEGORY_NEW, title=event.title)
                 logger.info("New page: %s", event.url)
             elif event.kind == URL_CATEGORY_UPDATED:
-                self._record_url(job_id, event.url, URL_CATEGORY_UPDATED, title=event.title)
+                self._record_url(
+                    job_id, event.url, URL_CATEGORY_UPDATED, title=event.title
+                )
                 logger.info("Updated page: %s", event.url)
             elif event.kind == URL_CATEGORY_UNCHANGED:
-                self._record_url(job_id, event.url, URL_CATEGORY_UNCHANGED, title=event.title)
+                self._record_url(
+                    job_id, event.url, URL_CATEGORY_UNCHANGED, title=event.title
+                )
                 logger.info("Unchanged page: %s", event.url)
             elif event.kind == URL_CATEGORY_DUPLICATE:
-                self._record_url(job_id, event.url, URL_CATEGORY_DUPLICATE, title=event.title)
+                self._record_url(
+                    job_id, event.url, URL_CATEGORY_DUPLICATE, title=event.title
+                )
                 logger.info("Duplicate page: %s", event.url)
             elif event.kind == URL_CATEGORY_SKIPPED:
-                self._record_url(job_id, event.url, URL_CATEGORY_SKIPPED, reason=event.reason)
+                self._record_url(
+                    job_id, event.url, URL_CATEGORY_SKIPPED, reason=event.reason
+                )
                 logger.info("Skipped page: %s (reason=%s)", event.url, event.reason)
             elif event.kind == URL_CATEGORY_FAILED:
-                self._record_url(job_id, event.url, URL_CATEGORY_FAILED, reason=event.reason)
+                self._record_url(
+                    job_id, event.url, URL_CATEGORY_FAILED, reason=event.reason
+                )
                 logger.error("Failed page: %s (reason=%s)", event.url, event.reason)
 
-        report = await crawl_pending_urls(
+        await crawl_pending_urls(
             frontier,
             fetcher,
             scraper,
@@ -563,7 +620,9 @@ class CrawlManager:
             job_id,
             pages_discovered=pages_discovered,
             pages_crawled=pages_crawled,
-            pages_indexed=counts.get(URL_CATEGORY_INDEXED, 0) + counts.get(URL_CATEGORY_NEW, 0) + counts.get(URL_CATEGORY_UPDATED, 0),
+            pages_indexed=counts.get(URL_CATEGORY_INDEXED, 0)
+            + counts.get(URL_CATEGORY_NEW, 0)
+            + counts.get(URL_CATEGORY_UPDATED, 0),
             duplicates=counts.get(URL_CATEGORY_DUPLICATE, 0),
             skipped=counts.get(URL_CATEGORY_SKIPPED, 0),
             failed=counts.get(URL_CATEGORY_FAILED, 0),
@@ -574,7 +633,12 @@ class CrawlManager:
         duration = self._job_duration(job_id)
         logger.info("Crawl completed")
         logger.info("Duration: %.1fs", duration if duration is not None else 0.0)
-        logger.info("Indexed: %s", counts.get(URL_CATEGORY_INDEXED, 0) + counts.get(URL_CATEGORY_NEW, 0) + counts.get(URL_CATEGORY_UPDATED, 0))
+        logger.info(
+            "Indexed: %s",
+            counts.get(URL_CATEGORY_INDEXED, 0)
+            + counts.get(URL_CATEGORY_NEW, 0)
+            + counts.get(URL_CATEGORY_UPDATED, 0),
+        )
         logger.info("New: %s", counts.get(URL_CATEGORY_NEW, 0))
         logger.info("Updated: %s", counts.get(URL_CATEGORY_UPDATED, 0))
         logger.info("Unchanged: %s", counts.get(URL_CATEGORY_UNCHANGED, 0))
@@ -582,7 +646,9 @@ class CrawlManager:
 
     def _update_current_url(self, job_id: str, url: str) -> None:
         with self._connect() as connection:
-            connection.execute("UPDATE crawl_jobs SET current_url = ? WHERE job_id = ?", (url, job_id))
+            connection.execute(
+                "UPDATE crawl_jobs SET current_url = ? WHERE job_id = ?", (url, job_id)
+            )
 
     def _record_url(
         self,
@@ -593,7 +659,18 @@ class CrawlManager:
         reason: str | None = None,
         title: str | None = None,
     ) -> None:
-        stored_at = _utc_now() if category in (URL_CATEGORY_INDEXED, URL_CATEGORY_DUPLICATE, URL_CATEGORY_NEW, URL_CATEGORY_UPDATED, URL_CATEGORY_UNCHANGED) else None
+        stored_at = (
+            _utc_now()
+            if category
+            in (
+                URL_CATEGORY_INDEXED,
+                URL_CATEGORY_DUPLICATE,
+                URL_CATEGORY_NEW,
+                URL_CATEGORY_UPDATED,
+                URL_CATEGORY_UNCHANGED,
+            )
+            else None
+        )
         with self._connect() as connection:
             connection.execute(
                 """
@@ -655,13 +732,19 @@ class CrawlManager:
         with self._connect() as connection:
             if not self._table_exists(connection, "frontier"):
                 return 0
-            row = connection.execute("SELECT COUNT(*) AS count FROM frontier").fetchone()
+            row = connection.execute(
+                "SELECT COUNT(*) AS count FROM frontier"
+            ).fetchone()
         return int(row["count"] if row is not None else 0)
 
     def _refresh_live_stats(self, job: CrawlJob) -> None:
         counts = self._url_counts(job.job_id)
         extraction_skipped, _ = self._skipped_reason_counts(job.job_id)
-        job.pages_indexed = counts.get(URL_CATEGORY_INDEXED, 0) + counts.get(URL_CATEGORY_NEW, 0) + counts.get(URL_CATEGORY_UPDATED, 0)
+        job.pages_indexed = (
+            counts.get(URL_CATEGORY_INDEXED, 0)
+            + counts.get(URL_CATEGORY_NEW, 0)
+            + counts.get(URL_CATEGORY_UPDATED, 0)
+        )
         job.duplicates = counts.get(URL_CATEGORY_DUPLICATE, 0)
         job.skipped = counts.get(URL_CATEGORY_SKIPPED, 0)
         job.failed = counts.get(URL_CATEGORY_FAILED, 0)
@@ -750,7 +833,9 @@ class CrawlManager:
                     duration,
                     pages_discovered,
                     pages_crawled,
-                    counts.get(URL_CATEGORY_INDEXED, 0) + counts.get(URL_CATEGORY_NEW, 0) + counts.get(URL_CATEGORY_UPDATED, 0),
+                    counts.get(URL_CATEGORY_INDEXED, 0)
+                    + counts.get(URL_CATEGORY_NEW, 0)
+                    + counts.get(URL_CATEGORY_UPDATED, 0),
                     counts.get(URL_CATEGORY_DUPLICATE, 0),
                     counts.get(URL_CATEGORY_SKIPPED, 0),
                     counts.get(URL_CATEGORY_FAILED, 0),
@@ -764,12 +849,16 @@ class CrawlManager:
         logger.error("Crawl job %s failed: %s", job_id, error)
 
     def _sync_indexes(self):
-        indexer = PageIndexer(self.config, self.db_path, self.project_root / "chroma_db")
+        indexer = PageIndexer(
+            self.config, self.db_path, self.project_root / "chroma_db"
+        )
         return indexer.index_incremental()
 
     def _job_duration(self, job_id: str) -> float | None:
         with self._connect() as connection:
-            row = connection.execute("SELECT start_time FROM crawl_jobs WHERE job_id = ?", (job_id,)).fetchone()
+            row = connection.execute(
+                "SELECT start_time FROM crawl_jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
         if row is None or row["start_time"] is None:
             return None
         started = datetime.fromisoformat(row["start_time"])
@@ -802,7 +891,9 @@ class CrawlManager:
             error=row["error"],
             new_pages=int(row["new_pages"]) if "new_pages" in keys else 0,
             updated_pages=int(row["updated_pages"]) if "updated_pages" in keys else 0,
-            unchanged_pages=int(row["unchanged_pages"]) if "unchanged_pages" in keys else 0,
+            unchanged_pages=(
+                int(row["unchanged_pages"]) if "unchanged_pages" in keys else 0
+            ),
         )
 
 

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
-from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit, urlencode
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from src.config import AppConfig
 from src.logging_utils import get_logger
@@ -61,7 +61,9 @@ def normalize_url(url: str, base_url: str | None = None) -> str:
     port = split.port
     netloc = hostname
     if port is not None:
-        default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+        default_port = (scheme == "http" and port == 80) or (
+            scheme == "https" and port == 443
+        )
         if not default_port:
             netloc = f"{hostname}:{port}"
 
@@ -90,8 +92,7 @@ class Frontier:
 
     def _initialize_db(self) -> None:
         with self._connect() as connection:
-            connection.execute(
-                """
+            connection.execute("""
                 CREATE TABLE IF NOT EXISTS frontier (
                     url TEXT PRIMARY KEY,
                     domain TEXT NOT NULL,
@@ -101,15 +102,18 @@ class Frontier:
                     last_crawled_at TIMESTAMP,
                     retry_count INTEGER NOT NULL DEFAULT 0
                 )
-                """
-            )
+                """)
 
     def add(self, url: str, depth: int, base_url: str | None = None) -> AddResult:
         normalized_url = normalize_url(url, base_url=base_url)
         domain = urlsplit(normalized_url).hostname or ""
 
         if domain not in self.config.allowed_domains:
-            return AddResult("rejected_domain", normalized_url, f"Rejected (domain): {normalized_url}")
+            return AddResult(
+                "rejected_domain",
+                normalized_url,
+                f"Rejected (domain): {normalized_url}",
+            )
 
         if depth > self.config.max_depth:
             return AddResult(
@@ -130,7 +134,9 @@ class Frontier:
             )
 
         if cursor.rowcount == 0:
-            return AddResult("duplicate", normalized_url, f"Ignored duplicate: {normalized_url}")
+            return AddResult(
+                "duplicate", normalized_url, f"Ignored duplicate: {normalized_url}"
+            )
 
         return AddResult("inserted", normalized_url, f"Inserted: {normalized_url}")
 
@@ -252,25 +258,21 @@ class Frontier:
 
     def list_entries(self) -> list[FrontierEntry]:
         with self._connect() as connection:
-            rows = connection.execute(
-                """
+            rows = connection.execute("""
                 SELECT url, domain, depth, status, discovered_at, last_crawled_at, retry_count
                 FROM frontier
                 ORDER BY depth ASC, discovered_at ASC, url ASC
-                """
-            ).fetchall()
+                """).fetchall()
         return [self._row_to_entry(row) for row in rows]
 
     def count_statuses(self) -> dict[str, int]:
         counts = {"pending": 0, "in_progress": 0, "done": 0, "failed": 0, "skipped": 0}
         with self._connect() as connection:
-            rows = connection.execute(
-                """
+            rows = connection.execute("""
                 SELECT status, COUNT(*) AS count
                 FROM frontier
                 GROUP BY status
-                """
-            ).fetchall()
+                """).fetchall()
         for row in rows:
             counts[row["status"]] = row["count"]
         return counts
@@ -283,9 +285,13 @@ class Frontier:
             ).fetchone()
             count = int(row["count"] if row is not None else 0)
             if count:
-                connection.execute("UPDATE frontier SET status = 'pending' WHERE status = 'done'")
+                connection.execute(
+                    "UPDATE frontier SET status = 'pending' WHERE status = 'done'"
+                )
                 connection.commit()
-                logger.info("Re-enqueued %s done URLs as pending for incremental crawl", count)
+                logger.info(
+                    "Re-enqueued %s done URLs as pending for incremental crawl", count
+                )
 
     def reset(self) -> None:
         with self._connect() as connection:
@@ -298,7 +304,9 @@ class Frontier:
             row = connection.execute(
                 "SELECT COUNT(*) AS count FROM frontier WHERE status = 'in_progress'"
             ).fetchone()
-            connection.execute("UPDATE frontier SET status = 'pending' WHERE status = 'in_progress'")
+            connection.execute(
+                "UPDATE frontier SET status = 'pending' WHERE status = 'in_progress'"
+            )
             connection.commit()
         recovered = int(row["count"] if row is not None else 0)
         if recovered:

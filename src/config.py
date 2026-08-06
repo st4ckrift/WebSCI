@@ -56,6 +56,7 @@ class AppConfig:
 
     def __post_init__(self):
         from urllib.parse import urlparse
+
         if self.max_pages <= 0:
             raise ConfigError("max_pages must be > 0.")
         if self.max_depth < 0:
@@ -76,22 +77,23 @@ class AppConfig:
             raise ConfigError("playwright.stabilization_delay_ms must be >= 0.")
         if self.indexing.embedding_batch_size <= 0:
             raise ConfigError("indexing.embedding_batch_size must be > 0.")
-            
+
         allowed_set = set()
         for domain in self.allowed_domains:
             if domain in allowed_set:
                 raise ConfigError(f"Duplicate allowed domain: {domain}")
             allowed_set.add(domain)
-            
+
         for seed in self.seeds:
             parsed = urlparse(seed)
             if not parsed.scheme or not parsed.netloc:
                 raise ConfigError(f"Malformed URL in seeds: {seed}")
-                
+
         if not self.embedding_model.strip():
             raise ConfigError("embedding_model must be a valid non-empty string.")
         # If it's a completely bogus string like "%%$$!!", models will crash, but let's at least enforce format:
         import string
+
         allowed_chars = set(string.ascii_letters + string.digits + "-_./")
         if not set(self.embedding_model).issubset(allowed_chars):
             raise ConfigError("embedding_model name contains invalid characters.")
@@ -117,7 +119,11 @@ def _require_mapping(value: Any, field_name: str) -> dict[str, Any]:
 
 
 def _require_list_of_strings(value: Any, field_name: str) -> list[str]:
-    if not isinstance(value, list) or not value or not all(isinstance(item, str) and item.strip() for item in value):
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(item, str) and item.strip() for item in value)
+    ):
         raise ConfigError(f"'{field_name}' must be a non-empty list of strings.")
     return value
 
@@ -156,7 +162,9 @@ def load_config(path: str | Path) -> AppConfig:
 
     data = _require_mapping(raw, "config")
 
-    concurrency_data = _require_mapping(_require_key(data, "concurrency"), "concurrency")
+    concurrency_data = _require_mapping(
+        _require_key(data, "concurrency"), "concurrency"
+    )
     politeness_data = _require_mapping(_require_key(data, "politeness"), "politeness")
     retries_data = _require_mapping(_require_key(data, "retries"), "retries")
     fetch_data = data.get("fetch", {})
@@ -170,12 +178,20 @@ def load_config(path: str | Path) -> AppConfig:
 
     return AppConfig(
         seeds=_require_list_of_strings(_require_key(data, "seeds"), "seeds"),
-        allowed_domains=_require_list_of_strings(_require_key(data, "allowed_domains"), "allowed_domains"),
+        allowed_domains=_require_list_of_strings(
+            _require_key(data, "allowed_domains"), "allowed_domains"
+        ),
         max_depth=_require_int(_require_key(data, "max_depth"), "max_depth"),
         max_pages=_require_int(_require_key(data, "max_pages"), "max_pages"),
         concurrency=ConcurrencyConfig(
-            global_limit=_require_int(_require_key(concurrency_data, "global", "concurrency"), "concurrency.global"),
-            per_domain=_require_int(_require_key(concurrency_data, "per_domain", "concurrency"), "concurrency.per_domain"),
+            global_limit=_require_int(
+                _require_key(concurrency_data, "global", "concurrency"),
+                "concurrency.global",
+            ),
+            per_domain=_require_int(
+                _require_key(concurrency_data, "per_domain", "concurrency"),
+                "concurrency.per_domain",
+            ),
         ),
         politeness=PolitenessConfig(
             min_delay_seconds=_require_float(
@@ -188,17 +204,25 @@ def load_config(path: str | Path) -> AppConfig:
             ),
         ),
         retries=RetryConfig(
-            max_retries=_require_int(_require_key(retries_data, "max_retries", "retries"), "retries.max_retries")
+            max_retries=_require_int(
+                _require_key(retries_data, "max_retries", "retries"),
+                "retries.max_retries",
+            )
         ),
         fetch=FetchConfig(
             robots_timeout_seconds=_require_float(
                 fetch_data.get("robots_timeout_seconds", 10.0),
                 "fetch.robots_timeout_seconds",
             ),
-            jitter_seconds=_require_float(fetch_data.get("jitter_seconds", 0.5), "fetch.jitter_seconds"),
+            jitter_seconds=_require_float(
+                fetch_data.get("jitter_seconds", 0.5), "fetch.jitter_seconds"
+            ),
         ),
         playwright=PlaywrightConfig(
-            wait_until=_require_string(playwright_data.get("wait_until", "domcontentloaded"), "playwright.wait_until"),
+            wait_until=_require_string(
+                playwright_data.get("wait_until", "domcontentloaded"),
+                "playwright.wait_until",
+            ),
             navigation_timeout_ms=_require_int(
                 playwright_data.get("navigation_timeout_ms", 30000),
                 "playwright.navigation_timeout_ms",
@@ -209,7 +233,9 @@ def load_config(path: str | Path) -> AppConfig:
             ),
         ),
         scraper=ScraperConfig(
-            min_text_length=_require_int(scraper_data.get("min_text_length", 200), "scraper.min_text_length")
+            min_text_length=_require_int(
+                scraper_data.get("min_text_length", 200), "scraper.min_text_length"
+            )
         ),
         indexing=IndexingConfig(
             embedding_batch_size=_require_int(
@@ -217,5 +243,7 @@ def load_config(path: str | Path) -> AppConfig:
                 "indexing.embedding_batch_size",
             )
         ),
-        embedding_model=_require_string(_require_key(data, "embedding_model"), "embedding_model"),
+        embedding_model=_require_string(
+            _require_key(data, "embedding_model"), "embedding_model"
+        ),
     )

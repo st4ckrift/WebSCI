@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-import sqlite3
 import shutil
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,8 +51,7 @@ class PageStorage:
 
     def _initialize_db(self) -> None:
         with self._connect() as connection:
-            connection.execute(
-                """
+            connection.execute("""
                 CREATE TABLE IF NOT EXISTS pages (
                     url TEXT PRIMARY KEY,
                     content_hash TEXT NOT NULL,
@@ -65,15 +64,19 @@ class PageStorage:
                     last_modified TEXT,
                     deleted INTEGER NOT NULL DEFAULT 0
                 )
-                """
-            )
-            table_info = [row["name"] for row in connection.execute("PRAGMA table_info(pages)").fetchall()]
+                """)
+            table_info = [
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(pages)").fetchall()
+            ]
             if "etag" not in table_info:
                 connection.execute("ALTER TABLE pages ADD COLUMN etag TEXT")
             if "last_modified" not in table_info:
                 connection.execute("ALTER TABLE pages ADD COLUMN last_modified TEXT")
             if "deleted" not in table_info:
-                connection.execute("ALTER TABLE pages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+                connection.execute(
+                    "ALTER TABLE pages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0"
+                )
 
     def save_page(
         self,
@@ -98,10 +101,14 @@ class PageStorage:
         logger.info("%s", content_hash)
 
         existing_by_url = self.find_by_url(normalized_url)
-        content_changed = existing_by_url is not None and existing_by_url.content_hash != content_hash
+        content_changed = (
+            existing_by_url is not None and existing_by_url.content_hash != content_hash
+        )
 
         existing_by_hash = self.find_by_hash(content_hash)
-        duplicate = existing_by_hash is not None and existing_by_hash.url != normalized_url
+        duplicate = (
+            existing_by_hash is not None and existing_by_hash.url != normalized_url
+        )
         existing_url = existing_by_hash.url if duplicate and existing_by_hash else None
 
         if duplicate:
@@ -173,7 +180,6 @@ class PageStorage:
             content_changed=content_changed,
         )
 
-
     def mark_deleted(self, url: str) -> None:
         normalized_url = normalize_url(url)
         with self._connect() as connection:
@@ -181,6 +187,7 @@ class PageStorage:
                 "UPDATE pages SET deleted = 1 WHERE url = ?",
                 (normalized_url,),
             )
+
     def find_by_url(self, url: str) -> PageRecord | None:
         normalized_url = normalize_url(url)
         with self._connect() as connection:
@@ -235,13 +242,11 @@ class PageStorage:
 
     def list_pages(self) -> list[PageRecord]:
         with self._connect() as connection:
-            rows = connection.execute(
-                """
+            rows = connection.execute("""
                 SELECT url, content_hash, title, text, raw_html_path, fetched_at, http_status, etag, last_modified
                 FROM pages
                 ORDER BY fetched_at ASC, url ASC
-                """
-            ).fetchall()
+                """).fetchall()
         return [self._row_to_record(row) for row in rows]
 
     def count_pages(self) -> int:
@@ -251,7 +256,9 @@ class PageStorage:
 
     def count_unique_hashes(self) -> int:
         with self._connect() as connection:
-            row = connection.execute("SELECT COUNT(DISTINCT content_hash) AS count FROM pages").fetchone()
+            row = connection.execute(
+                "SELECT COUNT(DISTINCT content_hash) AS count FROM pages"
+            ).fetchone()
         return int(row["count"] if row is not None else 0)
 
     def duplicate_page_count(self) -> int:
@@ -275,17 +282,17 @@ class PageStorage:
 
     def _organize_existing_raw_files(self) -> None:
         with self._connect() as connection:
-            rows = connection.execute(
-                """
+            rows = connection.execute("""
                 SELECT url, content_hash, raw_html_path
                 FROM pages
-                """
-            ).fetchall()
+                """).fetchall()
 
             updates: list[tuple[str, str]] = []
             for row in rows:
                 normalized_url = normalize_url(row["url"])
-                desired_rel_path = self._raw_html_rel_path(normalized_url, row["content_hash"])
+                desired_rel_path = self._raw_html_rel_path(
+                    normalized_url, row["content_hash"]
+                )
                 current_rel_path = Path(row["raw_html_path"])
                 current_abs_path = self._absolute_raw_html_path(current_rel_path)
                 desired_abs_path = self._absolute_raw_html_path(desired_rel_path)

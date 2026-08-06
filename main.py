@@ -6,16 +6,22 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from src.crawler import CrawlReport, HttpxFetcher, PlaywrightFetcher, compare_http_vs_rendered, crawl_pending_urls
+from src.api import create_app
 from src.config import load_config
+from src.crawler import (
+    CrawlReport,
+    HttpxFetcher,
+    PlaywrightFetcher,
+    compare_http_vs_rendered,
+    crawl_pending_urls,
+)
 from src.frontier import Frontier
 from src.indexer import PageIndexer
 from src.logging_utils import configure_logging, get_logger
+from src.maintenance import run_repair, run_vacuum, run_verify
 from src.scraper import Scraper
 from src.search import HybridSearchEngine
-from src.maintenance import run_verify, run_repair, run_vacuum
-from src.storage import PageRecord, PageStorage, SavePageResult
-from src.api import create_app
+from src.storage import PageRecord, PageStorage
 
 logger = get_logger(__name__)
 
@@ -31,21 +37,29 @@ def main() -> int:
     args = sys.argv[1:]
     valid_compare = len(args) >= 1 and args[0] == "compare-render"
     valid_search = len(args) >= 1 and args[0] == "search"
-    if args and args not in (
-        ["verify"],
-        ["repair"],
-        ["vacuum"],
-        ["config"],
-        ["frontier-demo"],
-        ["crawl"],
-        ["crawl-demo"],
-        ["storage-demo"],
-        ["index"],
-        ["reindex"],
-        ["api"],
-        ["serve"],
-    ) and not valid_compare and not valid_search:
-        print("Usage: python main.py [config|frontier-demo|crawl|crawl-demo|storage-demo|index|reindex|search \"query\"|api|serve|compare-render [url]]")
+    if (
+        args
+        and args
+        not in (
+            ["verify"],
+            ["repair"],
+            ["vacuum"],
+            ["config"],
+            ["frontier-demo"],
+            ["crawl"],
+            ["crawl-demo"],
+            ["storage-demo"],
+            ["index"],
+            ["reindex"],
+            ["api"],
+            ["serve"],
+        )
+        and not valid_compare
+        and not valid_search
+    ):
+        print(
+            'Usage: python main.py [config|frontier-demo|crawl|crawl-demo|storage-demo|index|reindex|search "query"|api|serve|compare-render [url]]'
+        )
         return 1
 
     config_path = Path(__file__).resolve().parent / "config.yaml"
@@ -66,7 +80,6 @@ def main() -> int:
     if args == ["storage-demo"]:
         asyncio.run(run_storage_demo(config))
         return 0
-
 
     if args == ["verify"]:
         run_verify(config_path)
@@ -190,7 +203,9 @@ async def run_crawl(config, project_root: Path) -> None:
     frontier = Frontier(config, project_root / "data" / "db.sqlite")
     fetcher = PlaywrightFetcher(config)
     scraper = Scraper(config)
-    storage = PageStorage(project_root / "data" / "db.sqlite", project_root / "data" / "raw")
+    storage = PageStorage(
+        project_root / "data" / "db.sqlite", project_root / "data" / "raw"
+    )
 
     logger.info("Loaded seeds:")
     for seed in config.seeds:
@@ -218,13 +233,14 @@ async def run_crawl(config, project_root: Path) -> None:
         # Playwright and fetchers are closed via finally block in crawl_pending_urls
 
 
-
 async def run_crawl_demo(config, project_root: Path) -> None:
     frontier = Frontier(config, project_root / "data" / "db.sqlite")
     frontier.reset()
     fetcher = PlaywrightFetcher(config)
     scraper = Scraper(config)
-    storage = PageStorage(project_root / "data" / "db.sqlite", project_root / "data" / "raw")
+    storage = PageStorage(
+        project_root / "data" / "db.sqlite", project_root / "data" / "raw"
+    )
 
     samples = [
         ("https://docs.python.org/3/", 0),
@@ -252,18 +268,36 @@ async def run_crawl_demo(config, project_root: Path) -> None:
         first_record = report.records[0]
         raw_size = 0
         if first_record.page_record is not None:
-            raw_size = (project_root / first_record.page_record.raw_html_path).stat().st_size
-        extracted_length = len(first_record.scrape_result.page.text) if first_record.scrape_result and first_record.scrape_result.page else 0
+            raw_size = (
+                (project_root / first_record.page_record.raw_html_path).stat().st_size
+            )
+        extracted_length = (
+            len(first_record.scrape_result.page.text)
+            if first_record.scrape_result and first_record.scrape_result.page
+            else 0
+        )
         print("Raw vs extracted:")
         print(f"Raw HTML: {raw_size} bytes")
         print(f"Extracted text: {extracted_length} characters")
         print()
 
-        threshold_config = replace(config, scraper=replace(config.scraper, min_text_length=100000))
+        threshold_config = replace(
+            config, scraper=replace(config.scraper, min_text_length=100000)
+        )
         threshold_scraper = Scraper(threshold_config)
-        html_text = (project_root / first_record.page_record.raw_html_path).read_text(encoding="utf-8") if first_record.page_record else ""
+        html_text = (
+            (project_root / first_record.page_record.raw_html_path).read_text(
+                encoding="utf-8"
+            )
+            if first_record.page_record
+            else ""
+        )
         threshold_result = threshold_scraper.scrape(
-            url=first_record.scrape_result.page.url if first_record.scrape_result and first_record.scrape_result.page else first_record.frontier_url,
+            url=(
+                first_record.scrape_result.page.url
+                if first_record.scrape_result and first_record.scrape_result.page
+                else first_record.frontier_url
+            ),
             html_text=html_text,
             depth=0,
             frontier=frontier,
@@ -296,8 +330,16 @@ def run_frontier_demo(config, project_root: Path) -> None:
     print()
 
     samples = [
-        {"url": "https://docs.python.org/3/tutorial/?b=2&a=1#intro", "depth": 1, "base_url": None},
-        {"url": "https://docs.python.org/3/tutorial/?a=1&b=2", "depth": 1, "base_url": None},
+        {
+            "url": "https://docs.python.org/3/tutorial/?b=2&a=1#intro",
+            "depth": 1,
+            "base_url": None,
+        },
+        {
+            "url": "https://docs.python.org/3/tutorial/?a=1&b=2",
+            "depth": 1,
+            "base_url": None,
+        },
         {"url": "/3/library/", "depth": 1, "base_url": "https://docs.python.org"},
         {"url": "https://fastapi.tiangolo.com/", "depth": 0, "base_url": None},
         {"url": "https://fastapi.tiangolo.com/tutorial/", "depth": 2, "base_url": None},
@@ -308,7 +350,9 @@ def run_frontier_demo(config, project_root: Path) -> None:
     print("Add results:")
     accepted_urls: list[str] = []
     for sample in samples:
-        result = frontier.add(sample["url"], sample["depth"], base_url=sample["base_url"])
+        result = frontier.add(
+            sample["url"], sample["depth"], base_url=sample["base_url"]
+        )
         print(result.message)
         if result.outcome == "inserted" and result.normalized_url is not None:
             accepted_urls.append(result.normalized_url)
@@ -393,7 +437,9 @@ def print_frontier_table(entries, limit: int | None = None) -> None:
             widths[index] = max(widths[index], len(value))
 
     def format_row(values: list[str]) -> str:
-        return " | ".join(value.ljust(widths[index]) for index, value in enumerate(values))
+        return " | ".join(
+            value.ljust(widths[index]) for index, value in enumerate(values)
+        )
 
     print(format_row(headers))
     print("-+-".join("-" * width for width in widths))
@@ -438,7 +484,9 @@ def print_scrape_report(report: CrawlReport) -> None:
                 print(url)
 
         duplicate_examples = [
-            result.message for result in record.scrape_result.rejected_results if result.outcome == "duplicate"
+            result.message
+            for result in record.scrape_result.rejected_results
+            if result.outcome == "duplicate"
         ][:3]
         if duplicate_examples:
             print("Duplicate examples:")
@@ -459,7 +507,9 @@ def print_crawl_summary(
     unique_pages = storage.count_unique_hashes()
     average_extraction_length = 0
     if report.extracted_count:
-        average_extraction_length = round(report.total_extraction_length / report.extracted_count)
+        average_extraction_length = round(
+            report.total_extraction_length / report.extracted_count
+        )
 
     print("Crawl summary:")
     print(f"Pages visited: {report.processed_count}")
@@ -531,7 +581,9 @@ def print_limit_examples(report: CrawlReport) -> None:
 
 
 async def run_storage_demo(config) -> None:
-    with TemporaryDirectory(prefix="webcrawler-indexer-phase6-", ignore_cleanup_errors=True) as temp_root_name:
+    with TemporaryDirectory(
+        prefix="webcrawler-indexer-phase6-", ignore_cleanup_errors=True
+    ) as temp_root_name:
         temp_root = Path(temp_root_name)
         db_path = temp_root / "data" / "db.sqlite"
         raw_dir = temp_root / "data" / "raw"
@@ -552,7 +604,9 @@ async def run_storage_demo(config) -> None:
         ]:
             frontier.add(url, depth=depth)
 
-        report = await crawl_pending_urls(frontier, fetcher, scraper, storage, max_pages=3)
+        report = await crawl_pending_urls(
+            frontier, fetcher, scraper, storage, max_pages=3
+        )
 
         print("Pages table:")
         print_pages_table(storage.list_pages())
@@ -571,7 +625,9 @@ async def run_storage_demo(config) -> None:
 
         print("Duplicate demonstration:")
         duplicate_text = "Duplicate content demo for phase 6."
-        duplicate_html = "<html><body><p>Duplicate content demo for phase 6.</p></body></html>"
+        duplicate_html = (
+            "<html><body><p>Duplicate content demo for phase 6.</p></body></html>"
+        )
         first = storage.save_page(
             url="https://example.com/phase-6-a",
             title="Duplicate A",
@@ -616,7 +672,14 @@ def print_pages_table(entries: list[PageRecord]) -> None:
         print("(no rows)")
         return
 
-    headers = ["url", "content_hash", "title", "raw_html_path", "fetched_at", "http_status"]
+    headers = [
+        "url",
+        "content_hash",
+        "title",
+        "raw_html_path",
+        "fetched_at",
+        "http_status",
+    ]
     rows = [
         [
             entry.url,
@@ -634,7 +697,9 @@ def print_pages_table(entries: list[PageRecord]) -> None:
             widths[index] = max(widths[index], len(value))
 
     def format_row(values: list[str]) -> str:
-        return " | ".join(value.ljust(widths[index]) for index, value in enumerate(values))
+        return " | ".join(
+            value.ljust(widths[index]) for index, value in enumerate(values)
+        )
 
     print(format_row(headers))
     print("-+-".join("-" * width for width in widths))
@@ -654,8 +719,9 @@ def print_raw_directory(raw_dir: Path) -> None:
         print(f"{relative.as_posix()}{suffix}")
 
 
-
-def run_search(config, project_root: Path, query: str, *, top_k: int | None = None) -> None:
+def run_search(
+    config, project_root: Path, query: str, *, top_k: int | None = None
+) -> None:
     engine = HybridSearchEngine(
         config,
         project_root / "data" / "db.sqlite",
@@ -663,7 +729,7 @@ def run_search(config, project_root: Path, query: str, *, top_k: int | None = No
     )
     try:
         run = engine.search(query, top_k=top_k)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         print(f"Search failed: {exc}")
         return
 
@@ -685,7 +751,10 @@ def run_search(config, project_root: Path, query: str, *, top_k: int | None = No
     print()
     print("Semantic candidates:")
     print_search_table(
-        [(c.url, c.metadata.get("title", ""), f"{c.similarity_score:.4f}") for c in run.semantic_candidates],
+        [
+            (c.url, c.metadata.get("title", ""), f"{c.similarity_score:.4f}")
+            for c in run.semantic_candidates
+        ],
         ("URL", "Title", "Similarity"),
     )
     print()
@@ -714,7 +783,9 @@ def run_search(config, project_root: Path, query: str, *, top_k: int | None = No
         print(result.vector_rank if result.vector_rank is not None else "-")
         print()
         print("Similarity:")
-        print(f"{result.semantic_score:.4f}" if result.semantic_score is not None else "-")
+        print(
+            f"{result.semantic_score:.4f}" if result.semantic_score is not None else "-"
+        )
         print()
         print("Snippet:")
         print(safe_output(result.snippet))
@@ -723,7 +794,9 @@ def run_search(config, project_root: Path, query: str, *, top_k: int | None = No
     print()
     print("Timing:")
     model_label = "cached" if run.model_load_seconds == 0.0 else "loaded"
-    print(f"Embedding model load : {run.model_load_seconds * 1000:8.1f} ms ({model_label})")
+    print(
+        f"Embedding model load : {run.model_load_seconds * 1000:8.1f} ms ({model_label})"
+    )
     print(f"FTS search           : {run.fts_seconds * 1000:8.1f} ms")
     print(f"Vector search        : {run.semantic_seconds * 1000:8.1f} ms")
     print(f"Fusion               : {run.fusion_seconds * 1000:8.1f} ms")
@@ -739,8 +812,12 @@ def print_search_table(rows, headers) -> None:
     for row in rows:
         for index, value in enumerate(row):
             widths[index] = max(widths[index], len(str(value)))
+
     def format_row(values) -> str:
-        return " | ".join(str(value).ljust(widths[index]) for index, value in enumerate(values))
+        return " | ".join(
+            str(value).ljust(widths[index]) for index, value in enumerate(values)
+        )
+
     print(format_row(headers))
     print("-+-".join("-" * width for width in widths))
     for row in rows:
@@ -758,7 +835,9 @@ def print_rrf_table(results) -> None:
     for index, result in enumerate(results, start=1):
         fts = str(result.fts_rank) if result.fts_rank is not None else "-"
         vector = str(result.vector_rank) if result.vector_rank is not None else "-"
-        print(f"{index:<4} {result.url:<{url_width}} {fts:>4} {vector:>7} {result.fused_score:>10.6f}")
+        print(
+            f"{index:<4} {result.url:<{url_width}} {fts:>4} {vector:>7} {result.fused_score:>10.6f}"
+        )
     print(separator)
 
 

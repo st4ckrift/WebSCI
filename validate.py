@@ -7,22 +7,20 @@ This replaces the network fetcher with a mock that simulates:
 - 200 OK with changed content (third crawl, one page updated)
 - Interrupted + resumed crawl
 """
+
 import asyncio
-import hashlib
-import json
 import logging
 import sqlite3
 import time
 from dataclasses import replace
 from pathlib import Path
 
-from src.config import load_config, ScraperConfig
-from src.crawler import FetchResult, FetchFailure, CrawlEvent, crawl_pending_urls
+from src.config import ScraperConfig, load_config
+from src.crawler import CrawlEvent, FetchFailure, FetchResult, crawl_pending_urls
 from src.frontier import Frontier
 from src.indexer import PageIndexer
 from src.scraper import Scraper
 from src.storage import PageStorage
-
 
 # ---------------------------------------------------------------------------
 # Synthetic pages (URL-keyed)
@@ -48,6 +46,7 @@ SITE = {
 
 class MockFetcher:
     """Synthetic fetcher that reads from SITE dict and honours ETags."""
+
     def __init__(self, site, user_agent="validator"):
         self.site = site
         self.user_agent = user_agent
@@ -60,23 +59,33 @@ class MockFetcher:
     async def close(self):
         pass
 
-    async def fetch(self, url: str, *, conditional_headers: dict[str, str] | None = None) -> FetchResult:
+    async def fetch(
+        self, url: str, *, conditional_headers: dict[str, str] | None = None
+    ) -> FetchResult:
         if url not in self.site:
-            raise FetchFailure(category="http_error", url=url, status_code=404, message=f"Not found: {url}")
+            raise FetchFailure(
+                category="http_error",
+                url=url,
+                status_code=404,
+                message=f"Not found: {url}",
+            )
         data = self.site[url]
         self._fetch_count[url] = self._fetch_count.get(url, 0) + 1
 
         if conditional_headers:
             inm = conditional_headers.get("If-None-Match")
             if inm and data.get("etag") == inm:
-                logging.info("HTTP 304")
-                logging.info("Skipping download")
+                logger.info("HTTP 304")
+                logger.info("Skipping download")
                 self._304_count[url] = self._304_count.get(url, 0) + 1
                 return FetchResult(
                     original_url=url,
                     final_url=url,
                     http_status=304,
-                    headers={"etag": data.get("etag", ""), "last-modified": data.get("lm", "")},
+                    headers={
+                        "etag": data.get("etag", ""),
+                        "last-modified": data.get("lm", ""),
+                    },
                     content_type="text/html",
                     encoding="utf-8",
                     html_text="",
@@ -111,6 +120,7 @@ class MockFetcher:
 
 def _utc_now():
     from datetime import UTC, datetime
+
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
 
@@ -125,11 +135,15 @@ async def run_crawl_synthetic(config, db_path, raw_dir, site_data, *, max_pages=
     storage = PageStorage(db_path, raw_dir)
 
     events = []
+
     async def on_event(ev: CrawlEvent):
         events.append(ev)
 
     report = await crawl_pending_urls(
-        frontier, fetcher, scraper, storage,
+        frontier,
+        fetcher,
+        scraper,
+        storage,
         max_pages=max_pages,
         progress_interval=100,
         on_event=on_event,
@@ -145,9 +159,13 @@ def show_db(db_path):
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     print("\n  Pages table:")
-    for row in conn.execute("SELECT url, content_hash, fetched_at, etag, last_modified FROM pages ORDER BY url").fetchall():
+    for row in conn.execute(
+        "SELECT url, content_hash, fetched_at, etag, last_modified FROM pages ORDER BY url"
+    ).fetchall():
         print(f"    {row['url']}")
-        print(f"      hash={row['content_hash'][:16]}...  etag={row['etag']}  lm={row['last_modified']}")
+        print(
+            f"      hash={row['content_hash'][:16]}...  etag={row['etag']}  lm={row['last_modified']}"
+        )
     total = conn.execute("SELECT COUNT(*) FROM pages").fetchone()[0]
     print(f"  Total pages: {total}")
     conn.close()
@@ -172,7 +190,13 @@ async def main():
     conn = sqlite3.connect(str(db_path))
     for tbl in ["pages", "frontier", "page_index_state"]:
         conn.execute(f"DROP TABLE IF EXISTS {tbl}")
-    for tbl in ["pages_fts", "pages_fts_data", "pages_fts_idx", "pages_fts_docsize", "pages_fts_config"]:
+    for tbl in [
+        "pages_fts",
+        "pages_fts_data",
+        "pages_fts_idx",
+        "pages_fts_docsize",
+        "pages_fts_config",
+    ]:
         conn.execute(f"DROP TABLE IF EXISTS {tbl}")
     for trg in ["pages_ai", "pages_ad", "pages_au"]:
         conn.execute(f"DROP TRIGGER IF EXISTS {trg}")
@@ -186,7 +210,9 @@ async def main():
     print("FIRST CRAWL (brand new, all pages are new)")
     print("=" * 60)
     t0 = time.perf_counter()
-    report1, events1, idx1, fetcher1 = await run_crawl_synthetic(config, db_path, raw_dir, site)
+    report1, events1, idx1, fetcher1 = await run_crawl_synthetic(
+        config, db_path, raw_dir, site
+    )
     elapsed1 = time.perf_counter() - t0
 
     print(f"  Processed: {report1.processed_count}")
@@ -208,7 +234,9 @@ async def main():
     print("SECOND CRAWL (same content — expect 304 / unchanged)")
     print("=" * 60)
     t0 = time.perf_counter()
-    report2, events2, idx2, fetcher2 = await run_crawl_synthetic(config, db_path, raw_dir, site)
+    report2, events2, idx2, fetcher2 = await run_crawl_synthetic(
+        config, db_path, raw_dir, site
+    )
     elapsed2 = time.perf_counter() - t0
 
     print(f"  Processed: {report2.processed_count}")
@@ -236,7 +264,9 @@ async def main():
     }
 
     t0 = time.perf_counter()
-    report3, events3, idx3, fetcher3 = await run_crawl_synthetic(config, db_path, raw_dir, site_v3)
+    report3, events3, idx3, fetcher3 = await run_crawl_synthetic(
+        config, db_path, raw_dir, site_v3
+    )
     elapsed3 = time.perf_counter() - t0
 
     print(f"  Processed: {report3.processed_count}")
@@ -268,12 +298,15 @@ async def main():
     storage_int = PageStorage(db_path, raw_dir)
 
     report_int = await crawl_pending_urls(
-        frontier, fetcher_int, scraper_int, storage_int,
+        frontier,
+        fetcher_int,
+        scraper_int,
+        storage_int,
         max_pages=1,
         progress_interval=100,
     )
     statuses_int = frontier.count_statuses()
-    print(f"  After interrupt (max_pages=1):")
+    print("  After interrupt (max_pages=1):")
     print(f"    Processed: {report_int.processed_count}")
     print(f"    Frontier pending: {statuses_int['pending']}")
     print(f"    Frontier done: {statuses_int['done']}")
@@ -287,14 +320,17 @@ async def main():
 
     t0 = time.perf_counter()
     report_res = await crawl_pending_urls(
-        frontier, fetcher_res, scraper_res, storage_res,
+        frontier,
+        fetcher_res,
+        scraper_res,
+        storage_res,
         max_pages=50,
         progress_interval=100,
     )
     elapsed_res = time.perf_counter() - t0
 
     statuses_res = frontier.count_statuses()
-    print(f"  After resume:")
+    print("  After resume:")
     print(f"    Processed: {report_res.processed_count}")
     print(f"    New: {report_res.new_pages}")
     print(f"    Updated: {report_res.updated_pages}")
@@ -307,9 +343,15 @@ async def main():
     print("\n" + "=" * 60)
     print("PERFORMANCE COMPARISON")
     print("=" * 60)
-    print(f"  First crawl:  {elapsed1:.2f}s  new={report1.new_pages}  embedding_updates={idx1.embedded_pages}")
-    print(f"  Second crawl: {elapsed2:.2f}s  unchanged={report2.unchanged_pages}  embedding_updates={idx2.embedded_pages}  (304s: {sum(fetcher2.not_modified_count.values())})")
-    print(f"  Third crawl:  {elapsed3:.2f}s  updated={report3.updated_pages}  unchanged={report3.unchanged_pages}  embedding_updates={idx3.embedded_pages}")
+    print(
+        f"  First crawl:  {elapsed1:.2f}s  new={report1.new_pages}  embedding_updates={idx1.embedded_pages}"
+    )
+    print(
+        f"  Second crawl: {elapsed2:.2f}s  unchanged={report2.unchanged_pages}  embedding_updates={idx2.embedded_pages}  (304s: {sum(fetcher2.not_modified_count.values())})"
+    )
+    print(
+        f"  Third crawl:  {elapsed3:.2f}s  updated={report3.updated_pages}  unchanged={report3.unchanged_pages}  embedding_updates={idx3.embedded_pages}"
+    )
 
     # ============ DATABASE EVIDENCE ============
     print("\n" + "=" * 60)
@@ -317,18 +359,24 @@ async def main():
     print("=" * 60)
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
-    for row in conn.execute("SELECT url, content_hash, fetched_at, etag, last_modified FROM pages ORDER BY url").fetchall():
+    for row in conn.execute(
+        "SELECT url, content_hash, fetched_at, etag, last_modified FROM pages ORDER BY url"
+    ).fetchall():
         print(f"  URL: {row['url']}")
         print(f"    content_hash:  {row['content_hash']}")
         print(f"    fetched_at:    {row['fetched_at']}")
         print(f"    etag:          {row['etag']}")
         print(f"    last_modified: {row['last_modified']}")
 
-    pis_rows = conn.execute("SELECT url, content_hash, indexed_at FROM page_index_state ORDER BY url").fetchall()
+    pis_rows = conn.execute(
+        "SELECT url, content_hash, indexed_at FROM page_index_state ORDER BY url"
+    ).fetchall()
     print(f"\n  page_index_state rows: {len(pis_rows)}")
     for row in pis_rows:
         print(f"    {row['url']}")
-        print(f"      hash={row['content_hash'][:16]}...  indexed_at={row['indexed_at']}")
+        print(
+            f"      hash={row['content_hash'][:16]}...  indexed_at={row['indexed_at']}"
+        )
     conn.close()
 
     # ============ ASSERTIONS ============
@@ -337,24 +385,40 @@ async def main():
     print("=" * 60)
 
     checks = []
+
     def check(label, condition):
         status = "PASS" if condition else "FAIL"
         checks.append((label, status))
         print(f"  [{status}] {label}")
 
-    check("First crawl: all pages new", report1.new_pages == 3 and report1.unchanged_pages == 0)
+    check(
+        "First crawl: all pages new",
+        report1.new_pages == 3 and report1.unchanged_pages == 0,
+    )
     check("First crawl: embeddings generated", idx1.embedded_pages == 3)
     check("First crawl: no 304s", sum(fetcher1.not_modified_count.values()) == 0)
-    check("Second crawl: all pages unchanged (304)", report2.unchanged_pages == 3 and report2.new_pages == 0 and report2.updated_pages == 0)
+    check(
+        "Second crawl: all pages unchanged (304)",
+        report2.unchanged_pages == 3
+        and report2.new_pages == 0
+        and report2.updated_pages == 0,
+    )
     check("Second crawl: no embedding updates", idx2.embedded_pages == 0)
-    check("Second crawl: all 304 responses", sum(fetcher2.not_modified_count.values()) == 3)
+    check(
+        "Second crawl: all 304 responses",
+        sum(fetcher2.not_modified_count.values()) == 3,
+    )
     check("Third crawl: exactly 1 page updated", report3.updated_pages == 1)
     check("Third crawl: 2 pages unchanged (304)", report3.unchanged_pages == 2)
     check("Third crawl: only 1 embedding update", idx3.embedded_pages == 1)
     check("Resume: first leg processes 1 page", report_int.processed_count == 1)
-    check("Resume: remaining pages pending after interrupt", statuses_int['pending'] > 0)
-    check("Resume: second leg completes remaining pages", report_res.processed_count < 3)
-    check("Resume: all done after complete", statuses_res['pending'] == 0)
+    check(
+        "Resume: remaining pages pending after interrupt", statuses_int["pending"] > 0
+    )
+    check(
+        "Resume: second leg completes remaining pages", report_res.processed_count < 3
+    )
+    check("Resume: all done after complete", statuses_res["pending"] == 0)
 
     passed = sum(1 for _, s in checks if s == "PASS")
     total = len(checks)
@@ -364,7 +428,7 @@ async def main():
         print("\n  ALL CHECKS PASSED — Phase 12 validation successful!")
     else:
         failed = [(l, s) for l, s in checks if s == "FAIL"]
-        print(f"\n  FAILED CHECKS:")
+        print("\n  FAILED CHECKS:")
         for label, _ in failed:
             print(f"    - {label}")
 
@@ -372,5 +436,7 @@ async def main():
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s - %(name)s - %(message)s")
+    logging.basicConfig(
+        level=logging.WARNING, format="%(levelname)s - %(name)s - %(message)s"
+    )
     asyncio.run(main())
