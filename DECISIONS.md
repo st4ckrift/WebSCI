@@ -70,3 +70,24 @@ Statistics now track `new_pages`, `updated_pages`, and `unchanged_pages` alongsi
 ### Database migration
 
 New columns `etag TEXT` and `last_modified TEXT` are added to the `pages` table, and `new_pages`, `updated_pages`, `unchanged_pages` to `crawl_jobs`, via `ALTER TABLE ADD COLUMN` for backward compatibility with existing databases.
+
+## Phase 13 production hardening
+
+### Runtime metrics
+
+Metrics are stored in a dedicated `application_metrics` table allowing atomic increment operations across jobs. The `GET /metrics` endpoint dynamically aggregates counts directly from the `crawl_jobs` and `application_metrics` tables to deliver structured telemetry including pages discovered, indexed, fetched, duplicates, failures, and operation latencies. 
+
+### Deleted page detection
+
+If a crawler encounters HTTP 404 or 410, it looks up the URL in storage. If present, it sets a `deleted = 1` flag in the `pages` table instead of dropping the row, which allows deleting from Chroma and FTS (via updated SQLite FTS triggers) while preserving metadata history. The document API surfaces this `deleted` flag.
+
+### Command-line maintenance
+
+Three new CLI commands were introduced in `src/maintenance.py`:
+- `verify`: Checks referential integrity between `pages`, `pages_fts`, `chroma_db`, and raw HTML storage on disk.
+- `repair`: Regenerates any missing FTS rows via standard insert and clears `page_index_state` for pages missing embeddings so that `indexer.index_incremental()` smoothly recovers them.
+- `vacuum`: Reclaims database space (`VACUUM`), runs `ANALYZE`, and outputs SQLite's `pragma integrity_check`.
+
+### Graceful shutdown
+
+Interrupting crawls (`Ctrl+C` / `SIGINT`) is caught in `main.py`, logging the event before closing Playwright and HTTPx seamlessly via standard `try...finally` block flows. Similarly, `lifespan` in `api.py` safely cancels active crawl tasks upon Uvicorn shutdown.

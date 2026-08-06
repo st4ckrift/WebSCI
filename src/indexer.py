@@ -9,6 +9,7 @@ from typing import Any
 
 from src.config import AppConfig
 from src.logging_utils import get_logger
+from src.metrics import get_metrics_registry
 
 logger = get_logger(__name__)
 
@@ -46,6 +47,8 @@ class PageIndexer:
         embedding_seconds = time.perf_counter() - embedding_start
         chroma_documents = self.count_chroma_documents()
         total_seconds = time.perf_counter() - start
+        registry = get_metrics_registry(self.db_path.parent.parent)
+        registry.observe_latency('index', total_seconds)
         return IndexReport(
             fts_pages=fts_pages,
             embedded_pages=embedded_pages,
@@ -73,6 +76,8 @@ class PageIndexer:
         embedding_seconds = time.perf_counter() - embedding_start
         chroma_documents = self.count_chroma_documents()
         total_seconds = time.perf_counter() - start
+        registry = get_metrics_registry(self.db_path.parent.parent)
+        registry.observe_latency('index', total_seconds)
         return IndexReport(
             fts_pages=fts_pages,
             embedded_pages=embedded_pages,
@@ -119,7 +124,7 @@ class PageIndexer:
             """
             CREATE TRIGGER IF NOT EXISTS pages_ai AFTER INSERT ON pages BEGIN
                 INSERT INTO pages_fts(rowid, title, text)
-                VALUES (new.rowid, new.title, new.text);
+                SELECT new.rowid, new.title, new.text WHERE new.deleted = 0;
             END;
 
             CREATE TRIGGER IF NOT EXISTS pages_ad AFTER DELETE ON pages BEGIN
@@ -130,8 +135,9 @@ class PageIndexer:
             CREATE TRIGGER IF NOT EXISTS pages_au AFTER UPDATE ON pages BEGIN
                 INSERT INTO pages_fts(pages_fts, rowid, title, text)
                 VALUES ('delete', old.rowid, old.title, old.text);
+                
                 INSERT INTO pages_fts(rowid, title, text)
-                VALUES (new.rowid, new.title, new.text);
+                SELECT new.rowid, new.title, new.text WHERE new.deleted = 0;
             END;
             """
         )
@@ -153,6 +159,7 @@ class PageIndexer:
             INSERT INTO pages_fts(rowid, title, text)
             SELECT rowid, title, text
             FROM pages
+            WHERE deleted = 0
             """
         )
 
@@ -227,6 +234,7 @@ class PageIndexer:
                     """
                     SELECT url, content_hash, title, text
                     FROM pages
+                    WHERE deleted = 0
                     ORDER BY fetched_at ASC, url ASC
                     """
                 ).fetchall()
@@ -237,8 +245,8 @@ class PageIndexer:
                     FROM pages
                     LEFT JOIN page_index_state
                         ON page_index_state.url = pages.url
-                    WHERE page_index_state.url IS NULL
-                        OR page_index_state.content_hash != pages.content_hash
+                    WHERE pages.deleted = 0 AND (page_index_state.url IS NULL
+                        OR page_index_state.content_hash != pages.content_hash)
                     ORDER BY pages.fetched_at ASC, pages.url ASC
                     """
                 ).fetchall()
@@ -253,7 +261,7 @@ class PageIndexer:
                 FROM page_index_state
                 LEFT JOIN pages
                     ON pages.url = page_index_state.url
-                WHERE pages.url IS NULL
+                WHERE pages.url IS NULL OR pages.deleted = 1
                 """
             ).fetchall()
         return [row["url"] for row in rows]

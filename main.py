@@ -13,6 +13,7 @@ from src.indexer import PageIndexer
 from src.logging_utils import configure_logging, get_logger
 from src.scraper import Scraper
 from src.search import HybridSearchEngine
+from src.maintenance import run_verify, run_repair, run_vacuum
 from src.storage import PageRecord, PageStorage, SavePageResult
 from src.api import create_app
 
@@ -31,6 +32,9 @@ def main() -> int:
     valid_compare = len(args) >= 1 and args[0] == "compare-render"
     valid_search = len(args) >= 1 and args[0] == "search"
     if args and args not in (
+        ["verify"],
+        ["repair"],
+        ["vacuum"],
         ["config"],
         ["frontier-demo"],
         ["crawl"],
@@ -61,6 +65,19 @@ def main() -> int:
 
     if args == ["storage-demo"]:
         asyncio.run(run_storage_demo(config))
+        return 0
+
+
+    if args == ["verify"]:
+        run_verify(config_path)
+        return 0
+
+    if args == ["repair"]:
+        run_repair(config_path)
+        return 0
+
+    if args == ["vacuum"]:
+        run_vacuum(config_path)
         return 0
 
     if args == ["index"]:
@@ -183,15 +200,23 @@ async def run_crawl(config, project_root: Path) -> None:
     logger.info("%s", config.playwright)
     logger.info("Loaded scraper configuration:")
     logger.info("%s", config.scraper)
-    report = await crawl_pending_urls(
-        frontier,
-        fetcher,
-        scraper,
-        storage,
-        max_pages=config.max_pages,
-        progress_interval=1,
-    )
-    print_crawl_summary(frontier, storage, report, fetcher)
+
+    try:
+        report = await crawl_pending_urls(
+            frontier,
+            fetcher,
+            scraper,
+            storage,
+            max_pages=config.max_pages,
+            progress_interval=1,
+        )
+        print_crawl_summary(frontier, storage, report, fetcher)
+    except asyncio.CancelledError:
+        logger.info("Crawl cancelled by user.")
+    except KeyboardInterrupt:
+        logger.info("Crawl interrupted by user.")
+        # Playwright and fetchers are closed via finally block in crawl_pending_urls
+
 
 
 async def run_crawl_demo(config, project_root: Path) -> None:

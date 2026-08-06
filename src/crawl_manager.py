@@ -418,7 +418,7 @@ class CrawlManager:
                 return []
             rows = connection.execute(
                 """
-                SELECT pages.rowid AS id, pages.url, pages.title,
+                SELECT pages.rowid AS id, pages.url, pages.title, pages.deleted,
                        COALESCE(page_index_state.indexed_at, pages.fetched_at) AS indexed_at
                 FROM pages
                 LEFT JOIN page_index_state
@@ -433,6 +433,7 @@ class CrawlManager:
                 "id": row["id"],
                 "title": row["title"],
                 "url": row["url"],
+                "deleted": bool(row["deleted"]),
                 "indexed_at": row["indexed_at"],
             }
             for row in rows
@@ -445,7 +446,7 @@ class CrawlManager:
             row = connection.execute(
                 """
                 SELECT pages.rowid AS id, pages.url, pages.title, pages.text, pages.content_hash,
-                       pages.fetched_at, pages.http_status, pages.etag, pages.last_modified,
+                       pages.fetched_at, pages.http_status, pages.etag, pages.last_modified, pages.deleted,
                        page_index_state.indexed_at
                 FROM pages
                 LEFT JOIN page_index_state
@@ -468,6 +469,7 @@ class CrawlManager:
                 "indexed_at": row["indexed_at"],
                 "etag": row["etag"],
                 "last_modified": row["last_modified"],
+                "deleted": bool(row["deleted"]),
             },
             "fetched_at": row["fetched_at"],
         }

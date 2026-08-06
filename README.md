@@ -188,3 +188,21 @@ webcrawler-indexer/
 - Crawl state is persisted under `data/db.sqlite`.
 - Raw HTML and metadata are written under `data/raw/`.
 - Later phases will add indexing, embeddings, search, and API layers.
+
+
+### Database Maintenance
+
+Run index verifications:
+```powershell
+python main.py verify
+```
+
+Repair missing indices:
+```powershell
+python main.py repair
+```
+
+Vacuum data:
+```powershell
+python main.py vacuum
+```

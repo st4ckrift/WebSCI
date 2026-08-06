@@ -23,6 +23,7 @@ class PageRecord:
     http_status: int
     etag: str | None = None
     last_modified: str | None = None
+    deleted: bool = False
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,8 @@ class PageStorage:
                     fetched_at TIMESTAMP NOT NULL,
                     http_status INTEGER NOT NULL,
                     etag TEXT,
-                    last_modified TEXT
+                    last_modified TEXT,
+                    deleted INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
@@ -70,6 +72,8 @@ class PageStorage:
                 connection.execute("ALTER TABLE pages ADD COLUMN etag TEXT")
             if "last_modified" not in table_info:
                 connection.execute("ALTER TABLE pages ADD COLUMN last_modified TEXT")
+            if "deleted" not in table_info:
+                connection.execute("ALTER TABLE pages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
 
     def save_page(
         self,
@@ -169,6 +173,14 @@ class PageStorage:
             content_changed=content_changed,
         )
 
+
+    def mark_deleted(self, url: str) -> None:
+        normalized_url = normalize_url(url)
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE pages SET deleted = 1 WHERE url = ?",
+                (normalized_url,),
+            )
     def find_by_url(self, url: str) -> PageRecord | None:
         normalized_url = normalize_url(url)
         with self._connect() as connection:
@@ -258,6 +270,7 @@ class PageStorage:
             http_status=row["http_status"],
             etag=row["etag"] if "etag" in keys else None,
             last_modified=row["last_modified"] if "last_modified" in keys else None,
+            deleted=bool(row["deleted"]) if "deleted" in keys else False,
         )
 
     def _organize_existing_raw_files(self) -> None:

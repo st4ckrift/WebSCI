@@ -24,6 +24,7 @@ from src.frontier import Frontier
 from src.logging_utils import get_logger
 from src.scraper import ScrapeResult, Scraper
 from src.storage import PageRecord, PageStorage
+from src.metrics import get_metrics_registry
 
 logger = get_logger(__name__)
 
@@ -426,6 +427,7 @@ async def crawl_pending_urls(
     updated_pages = 0
     unchanged_pages = 0
     records: list[CrawlRecord] = []
+    metrics_registry = get_metrics_registry(storage.db_path.parent.parent)
     try:
         while True:
             status_counts = frontier.count_statuses()
@@ -451,6 +453,7 @@ async def crawl_pending_urls(
             if on_event is not None:
                 await on_event(CrawlEvent(kind="fetching", url=entry.url))
 
+            fetch_t0 = time.perf_counter()
             try:
                 existing_page = storage.find_by_url(entry.url)
                 conditional_headers: dict[str, str] = {}
@@ -463,6 +466,7 @@ async def crawl_pending_urls(
                         logger.info("Sending If-Modified-Since: %s", existing_page.last_modified)
 
                 result = await fetcher.fetch(entry.url, conditional_headers=conditional_headers or None)
+                metrics_registry.observe_latency('fetch', time.perf_counter() - fetch_t0)
 
                 if result.is_not_modified:
                     frontier.mark_done(entry.url, "done")
@@ -489,12 +493,14 @@ async def crawl_pending_urls(
 
                 frontier.mark_done(entry.url, "done")
                 logger.info("HTTP %s", result.http_status)
+                scrape_t0 = time.perf_counter()
                 scrape_result = scraper.scrape(
                     url=result.final_url,
                     html_text=result.html_text,
                     depth=entry.depth,
                     frontier=frontier,
                 )
+                metrics_registry.observe_latency('extract', time.perf_counter() - scrape_t0)
                 page_record = None
                 change_status: str | None = None
                 if scrape_result.page is not None:
@@ -608,8 +614,23 @@ async def crawl_pending_urls(
                 updated = frontier.mark_done(entry.url, "failed")
                 logger.error("%s", exc.message)
                 logger.error("Failure category: %s", exc.category)
+                if exc.category == 'http_error':
+                    metrics_registry.inc('http_errors')
+                elif exc.category in ('timeout', 'connection_error', 'dns_failure'):
+                    metrics_registry.inc('network_errors')
+                elif exc.category == 'robots_disallowed':
+                    metrics_registry.inc('robots_blocked')
+                else:
+                    metrics_registry.inc('unexpected_errors')
                 if exc.status_code is not None:
                     logger.error("HTTP status: %s", exc.status_code)
+
+                if exc.status_code in (404, 410):
+                    existing = storage.find_by_url(entry.url)
+                    if existing is not None and not existing.deleted:
+                        logger.info("Page deleted: %s", entry.url)
+                        storage.mark_deleted(entry.url)
+                        # We still record it as a failure for the job, but it's handled.
                 logger.warning("Frontier status: %s", updated.status)
                 logger.warning("Retry count: %s", updated.retry_count)
                 failed_count += 1

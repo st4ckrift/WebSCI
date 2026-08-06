@@ -1,0 +1,16 @@
+config:
+  seeds:
+    - bad url
+  allowed_domains:
+    - example.com
+  max_depth: 3
+  max_pages: 500
+  concurrency:
+    global: 5
+    per_domain: 2
+  politeness:
+    min_delay_seconds: 1.5
+    user_agent: x
+  retries:
+    max_retries: 2
+  embedding_model: all-MiniLM-L6-v2

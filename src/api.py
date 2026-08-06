@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from src.config import AppConfig, load_config
+from src.metrics import get_metrics_registry
 from src.crawl_manager import CrawlAlreadyRunningError, CrawlManager, CrawlManagerError
 from src.indexer import COLLECTION_NAME
 from src.logging_utils import configure_logging, get_logger
@@ -32,6 +33,7 @@ class ApiState:
         self.engine = engine
         self.manager = manager
         self.project_root = project_root
+        self.metrics = get_metrics_registry(project_root)
 
 
 class CrawlRequest(BaseModel):
@@ -96,9 +98,20 @@ def create_app(project_root: str | Path) -> FastAPI:
         config = load_config(root / "config.yaml")
         engine = _build_engine(root)
         manager = CrawlManager(config, root)
+        metrics = get_metrics_registry(root)
         app.state.api = ApiState(config=config, engine=engine, manager=manager, project_root=root)
+        app.state.api.metrics = metrics
         logger.info("Search API started (version=%s, model=%s).", API_VERSION, config.embedding_model)
         yield
+        logger.info("Shutting down API...")
+        import asyncio
+        if manager._active_task is not None:
+            logger.info("Cancelling active crawl job...")
+            manager._active_task.cancel()
+            try:
+                await manager._active_task
+            except asyncio.CancelledError:
+                pass
 
     app = FastAPI(title="WebSCI Search API", version=API_VERSION, lifespan=lifespan)
 
@@ -131,6 +144,11 @@ def create_app(project_root: str | Path) -> FastAPI:
         elapsed_ms = (time.perf_counter() - started) * 1000
         logger.info("GET /search query=%s k=%s results=%d time=%.0f ms", query, top_k, len(run.results), elapsed_ms)
         return JSONResponse(content=_result_payload(query, run))
+
+    @app.get("/metrics")
+    async def metrics_endpoint(request: Request) -> dict[str, Any]:
+        state: ApiState = request.app.state.api
+        return state.metrics.get_all()
 
     @app.get("/stats")
     async def stats(request: Request) -> dict[str, Any]:
