@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 from src.config import AppConfig
 from src.crawler import CrawlEvent, PlaywrightFetcher, crawl_pending_urls
 from src.frontier import Frontier, FrontierError, normalize_url
+from src.indexer import PageIndexer
 from src.logging_utils import get_logger
 from src.scraper import Scraper
 from src.storage import PageStorage
@@ -109,6 +111,9 @@ class CrawlManager:
         self.db_path = self.project_root / "data" / "db.sqlite"
         self.raw_dir = self.project_root / "data" / "raw"
         self._active_task: asyncio.Task | None = None
+        self._start_lock = threading.Lock()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.raw_dir.mkdir(parents=True, exist_ok=True)
         self._initialize_db()
         self._recover_interrupted_jobs()
 
@@ -163,53 +168,49 @@ class CrawlManager:
             rows = connection.execute(
                 "SELECT job_id FROM crawl_jobs WHERE status IN ('queued', 'running')"
             ).fetchall()
-            for row in rows:
-                connection.execute(
-                    """
-                    UPDATE crawl_jobs
-                    SET status = 'failed', end_time = ?, error = ?
-                    WHERE job_id = ?
-                    """,
-                    (_utc_now(), "interrupted by server restart", row["job_id"]),
-                )
         for row in rows:
+            self._mark_failed(row["job_id"], "interrupted by server restart")
             logger.warning("Crawl job %s marked failed: interrupted by server restart", row["job_id"])
 
     # ------------------------------------------------------------- control
 
     def start_crawl(self, seeds: Any) -> CrawlJob:
         validated_seeds = self._validate_seeds(seeds)
-        if self.is_crawl_active():
-            raise CrawlAlreadyRunningError("A crawl is already running. Only one crawl job may run at a time.")
 
         job_id = uuid.uuid4().hex
         created_at = _utc_now()
-        with self._connect() as connection:
-            connection.execute(
-                """
-                INSERT INTO crawl_jobs (
-                    job_id, status, seeds, start_time, end_time, duration_seconds, current_url,
-                    pages_discovered, pages_crawled, pages_indexed, duplicates, skipped, failed,
-                    created_at, error
-                ) VALUES (?, 'queued', ?, NULL, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, ?, NULL)
-                """,
-                (job_id, json.dumps(validated_seeds), created_at),
-            )
-            connection.execute(
-                "UPDATE crawl_jobs SET status = 'running', start_time = ? WHERE job_id = ?",
-                (_utc_now(), job_id),
-            )
+        with self._start_lock:
+            if self._active_task is not None and not self._active_task.done():
+                raise CrawlAlreadyRunningError("A crawl is already running. Only one crawl job may run at a time.")
 
-        logger.info("Crawl started")
-        logger.info("Job ID: %s", job_id)
-        logger.info("Seeds: %s", ", ".join(validated_seeds))
+            with self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    "SELECT job_id FROM crawl_jobs WHERE status IN ('queued', 'running') LIMIT 1"
+                ).fetchone()
+                if row is not None:
+                    raise CrawlAlreadyRunningError("A crawl is already running. Only one crawl job may run at a time.")
+                connection.execute(
+                    """
+                    INSERT INTO crawl_jobs (
+                        job_id, status, seeds, start_time, end_time, duration_seconds, current_url,
+                        pages_discovered, pages_crawled, pages_indexed, duplicates, skipped, failed,
+                        created_at, error
+                    ) VALUES (?, 'running', ?, ?, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, ?, NULL)
+                    """,
+                    (job_id, json.dumps(validated_seeds), _utc_now(), created_at),
+                )
 
-        try:
-            self._active_task = asyncio.get_running_loop().create_task(self._run_job(job_id, validated_seeds))
-        except Exception:
-            self._mark_failed(job_id, "failed to schedule crawl task")
-            self._active_task = None
-            raise
+            logger.info("Crawl started")
+            logger.info("Job ID: %s", job_id)
+            logger.info("Seeds: %s", ", ".join(validated_seeds))
+
+            try:
+                self._active_task = asyncio.get_running_loop().create_task(self._run_job(job_id, validated_seeds))
+            except Exception:
+                self._mark_failed(job_id, "failed to schedule crawl task")
+                self._active_task = None
+                raise
 
         try:
             job = self.get_job(job_id)
@@ -241,7 +242,7 @@ class CrawlManager:
             raw = seed.strip()
             try:
                 normalized = normalize_url(raw)
-            except FrontierError as exc:
+            except (FrontierError, ValueError) as exc:
                 raise CrawlManagerError(f"Malformed URL: {raw!r} ({exc})") from exc
             split = urlsplit(normalized)
             if split.scheme not in ("http", "https"):
@@ -286,7 +287,11 @@ class CrawlManager:
                 ORDER BY created_at DESC, job_id DESC
                 """
             ).fetchall()
-        return [self._row_to_job(row) for row in rows]
+        jobs = [self._row_to_job(row) for row in rows]
+        for job in jobs:
+            if job.status in ACTIVE_JOB_STATUSES:
+                self._refresh_live_stats(job)
+        return jobs
 
     def get_results(self, job_id: str) -> dict[str, list[dict[str, Any]]] | None:
         if self.get_job(job_id) is None:
@@ -333,9 +338,12 @@ class CrawlManager:
                 return []
             rows = connection.execute(
                 """
-                SELECT rowid AS id, url, title, fetched_at
+                SELECT pages.rowid AS id, pages.url, pages.title,
+                       COALESCE(page_index_state.indexed_at, pages.fetched_at) AS indexed_at
                 FROM pages
-                ORDER BY fetched_at DESC, url ASC
+                LEFT JOIN page_index_state
+                    ON page_index_state.url = pages.url
+                ORDER BY indexed_at DESC, pages.url ASC
                 LIMIT ? OFFSET ?
                 """,
                 (page_size, offset),
@@ -345,7 +353,7 @@ class CrawlManager:
                 "id": row["id"],
                 "title": row["title"],
                 "url": row["url"],
-                "indexed_at": row["fetched_at"],
+                "indexed_at": row["indexed_at"],
             }
             for row in rows
         ]
@@ -356,9 +364,12 @@ class CrawlManager:
                 return None
             row = connection.execute(
                 """
-                SELECT rowid AS id, url, title, text, content_hash, fetched_at, http_status
+                SELECT pages.rowid AS id, pages.url, pages.title, pages.text, pages.content_hash,
+                       pages.fetched_at, pages.http_status, page_index_state.indexed_at
                 FROM pages
-                WHERE rowid = ?
+                LEFT JOIN page_index_state
+                    ON page_index_state.url = pages.url
+                WHERE pages.rowid = ?
                 """,
                 (document_id,),
             ).fetchone()
@@ -373,6 +384,7 @@ class CrawlManager:
                 "content_hash": row["content_hash"],
                 "http_status": row["http_status"],
                 "fetched_at": row["fetched_at"],
+                "indexed_at": row["indexed_at"],
             },
             "fetched_at": row["fetched_at"],
         }
@@ -429,6 +441,12 @@ class CrawlManager:
             progress_interval=25,
             on_event=on_event,
         )
+
+        index_report = await asyncio.to_thread(self._sync_indexes)
+        logger.info("Index update completed")
+        logger.info("FTS pages: %s", index_report.fts_pages)
+        logger.info("Embedded pages: %s", index_report.embedded_pages)
+        logger.info("Chroma documents: %s", index_report.chroma_documents)
 
         counts = self._url_counts(job_id)
         extraction_skipped, _ = self._skipped_reason_counts(job_id)
@@ -582,16 +600,37 @@ class CrawlManager:
     def _mark_failed(self, job_id: str, error: str) -> None:
         end_time = _utc_now()
         duration = self._job_duration(job_id)
+        counts = self._url_counts(job_id)
+        extraction_skipped, _ = self._skipped_reason_counts(job_id)
+        pages_crawled = counts[URL_CATEGORY_INDEXED] + counts[URL_CATEGORY_DUPLICATE] + extraction_skipped
+        pages_discovered = self._frontier_count()
         with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE crawl_jobs
-                SET status = 'failed', end_time = ?, duration_seconds = ?, current_url = NULL, error = ?
+                SET status = 'failed', end_time = ?, duration_seconds = ?, current_url = NULL,
+                    pages_discovered = ?, pages_crawled = ?, pages_indexed = ?,
+                    duplicates = ?, skipped = ?, failed = ?, error = ?
                 WHERE job_id = ?
                 """,
-                (end_time, duration, error, job_id),
+                (
+                    end_time,
+                    duration,
+                    pages_discovered,
+                    pages_crawled,
+                    counts[URL_CATEGORY_INDEXED],
+                    counts[URL_CATEGORY_DUPLICATE],
+                    counts[URL_CATEGORY_SKIPPED],
+                    counts[URL_CATEGORY_FAILED],
+                    error,
+                    job_id,
+                ),
             )
         logger.error("Crawl job %s failed: %s", job_id, error)
+
+    def _sync_indexes(self):
+        indexer = PageIndexer(self.config, self.db_path, self.project_root / "chroma_db")
+        return indexer.index_incremental()
 
     def _job_duration(self, job_id: str) -> float | None:
         with self._connect() as connection:
