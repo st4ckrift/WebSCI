@@ -275,6 +275,18 @@ class Frontier:
             counts[row["status"]] = row["count"]
         return counts
 
+    def mark_done_to_pending(self) -> None:
+        """Re-enqueue all 'done' URLs as 'pending' for incremental re-checking."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) AS count FROM frontier WHERE status = 'done'"
+            ).fetchone()
+            count = int(row["count"] if row is not None else 0)
+            if count:
+                connection.execute("UPDATE frontier SET status = 'pending' WHERE status = 'done'")
+                connection.commit()
+                logger.info("Re-enqueued %s done URLs as pending for incremental crawl", count)
+
     def reset(self) -> None:
         with self._connect() as connection:
             connection.execute("DROP TABLE IF EXISTS frontier")

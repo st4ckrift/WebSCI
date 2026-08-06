@@ -21,6 +21,8 @@ class PageRecord:
     raw_html_path: Path
     fetched_at: str
     http_status: int
+    etag: str | None = None
+    last_modified: str | None = None
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,7 @@ class SavePageResult:
     duplicate: bool
     existing_url: str | None
     html_written: bool
+    content_changed: bool = False
 
 
 class PageStorage:
@@ -56,10 +59,17 @@ class PageStorage:
                     text TEXT NOT NULL,
                     raw_html_path TEXT NOT NULL,
                     fetched_at TIMESTAMP NOT NULL,
-                    http_status INTEGER NOT NULL
+                    http_status INTEGER NOT NULL,
+                    etag TEXT,
+                    last_modified TEXT
                 )
                 """
             )
+            table_info = [row["name"] for row in connection.execute("PRAGMA table_info(pages)").fetchall()]
+            if "etag" not in table_info:
+                connection.execute("ALTER TABLE pages ADD COLUMN etag TEXT")
+            if "last_modified" not in table_info:
+                connection.execute("ALTER TABLE pages ADD COLUMN last_modified TEXT")
 
     def save_page(
         self,
@@ -70,6 +80,8 @@ class PageStorage:
         html_text: str,
         fetched_at: str,
         http_status: int,
+        etag: str | None = None,
+        last_modified: str | None = None,
     ) -> SavePageResult:
         normalized_url = normalize_url(url)
         cleaned_text = text.strip()
@@ -80,6 +92,9 @@ class PageStorage:
 
         logger.info("Computed SHA-256:")
         logger.info("%s", content_hash)
+
+        existing_by_url = self.find_by_url(normalized_url)
+        content_changed = existing_by_url is not None and existing_by_url.content_hash != content_hash
 
         existing_by_hash = self.find_by_hash(content_hash)
         duplicate = existing_by_hash is not None and existing_by_hash.url != normalized_url
@@ -108,21 +123,25 @@ class PageStorage:
             raw_html_path=raw_html_rel_path,
             fetched_at=fetched_at,
             http_status=http_status,
+            etag=etag,
+            last_modified=last_modified,
         )
 
         with self._connect() as connection:
             connection.execute(
                 """
                 INSERT INTO pages (
-                    url, content_hash, title, text, raw_html_path, fetched_at, http_status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    url, content_hash, title, text, raw_html_path, fetched_at, http_status, etag, last_modified
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(url) DO UPDATE SET
                     content_hash = excluded.content_hash,
                     title = excluded.title,
                     text = excluded.text,
                     raw_html_path = excluded.raw_html_path,
                     fetched_at = excluded.fetched_at,
-                    http_status = excluded.http_status
+                    http_status = excluded.http_status,
+                    etag = excluded.etag,
+                    last_modified = excluded.last_modified
                 """,
                 (
                     record.url,
@@ -132,6 +151,8 @@ class PageStorage:
                     str(record.raw_html_path),
                     record.fetched_at,
                     record.http_status,
+                    record.etag,
+                    record.last_modified,
                 ),
             )
 
@@ -145,13 +166,50 @@ class PageStorage:
             duplicate=duplicate,
             existing_url=existing_url,
             html_written=not html_preexisted,
+            content_changed=content_changed,
         )
+
+    def find_by_url(self, url: str) -> PageRecord | None:
+        normalized_url = normalize_url(url)
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT url, content_hash, title, text, raw_html_path, fetched_at, http_status, etag, last_modified
+                FROM pages
+                WHERE url = ?
+                """,
+                (normalized_url,),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_record(row)
+
+    def update_fetched_at(
+        self,
+        url: str,
+        fetched_at: str,
+        etag: str | None = None,
+        last_modified: str | None = None,
+    ) -> PageRecord | None:
+        normalized_url = normalize_url(url)
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE pages
+                SET fetched_at = ?,
+                    etag = COALESCE(?, etag),
+                    last_modified = COALESCE(?, last_modified)
+                WHERE url = ?
+                """,
+                (fetched_at, etag, last_modified, normalized_url),
+            )
+        return self.find_by_url(normalized_url)
 
     def find_by_hash(self, content_hash: str) -> PageRecord | None:
         with self._connect() as connection:
             row = connection.execute(
                 """
-                SELECT url, content_hash, title, text, raw_html_path, fetched_at, http_status
+                SELECT url, content_hash, title, text, raw_html_path, fetched_at, http_status, etag, last_modified
                 FROM pages
                 WHERE content_hash = ?
                 ORDER BY fetched_at ASC, url ASC
@@ -167,7 +225,7 @@ class PageStorage:
         with self._connect() as connection:
             rows = connection.execute(
                 """
-                SELECT url, content_hash, title, text, raw_html_path, fetched_at, http_status
+                SELECT url, content_hash, title, text, raw_html_path, fetched_at, http_status, etag, last_modified
                 FROM pages
                 ORDER BY fetched_at ASC, url ASC
                 """
@@ -189,6 +247,7 @@ class PageStorage:
 
     @staticmethod
     def _row_to_record(row: sqlite3.Row) -> PageRecord:
+        keys = row.keys()
         return PageRecord(
             url=row["url"],
             content_hash=row["content_hash"],
@@ -197,6 +256,8 @@ class PageStorage:
             raw_html_path=Path(row["raw_html_path"]),
             fetched_at=row["fetched_at"],
             http_status=row["http_status"],
+            etag=row["etag"] if "etag" in keys else None,
+            last_modified=row["last_modified"] if "last_modified" in keys else None,
         )
 
     def _organize_existing_raw_files(self) -> None:

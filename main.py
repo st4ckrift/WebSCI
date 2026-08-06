@@ -228,7 +228,7 @@ async def run_crawl_demo(config, project_root: Path) -> None:
         raw_size = 0
         if first_record.page_record is not None:
             raw_size = (project_root / first_record.page_record.raw_html_path).stat().st_size
-        extracted_length = len(first_record.scrape_result.page.text) if first_record.scrape_result.page else 0
+        extracted_length = len(first_record.scrape_result.page.text) if first_record.scrape_result and first_record.scrape_result.page else 0
         print("Raw vs extracted:")
         print(f"Raw HTML: {raw_size} bytes")
         print(f"Extracted text: {extracted_length} characters")
@@ -238,7 +238,7 @@ async def run_crawl_demo(config, project_root: Path) -> None:
         threshold_scraper = Scraper(threshold_config)
         html_text = (project_root / first_record.page_record.raw_html_path).read_text(encoding="utf-8") if first_record.page_record else ""
         threshold_result = threshold_scraper.scrape(
-            url=first_record.scrape_result.page.url if first_record.scrape_result.page else first_record.frontier_url,
+            url=first_record.scrape_result.page.url if first_record.scrape_result and first_record.scrape_result.page else first_record.frontier_url,
             html_text=html_text,
             depth=0,
             frontier=frontier,
@@ -382,6 +382,11 @@ def print_scrape_report(report: CrawlReport) -> None:
     print(f"Processed pages: {report.processed_count}")
     print()
     for index, record in enumerate(report.records[:3], start=1):
+        if record.scrape_result is None:
+            print(f"Page {index}: {record.frontier_url}")
+            print(f"Status: {record.change_status or 'unchanged'}")
+            print()
+            continue
         page = record.scrape_result.page
         print(f"Page {index}: {record.frontier_url}")
         if page is None:
@@ -477,6 +482,8 @@ def print_limit_examples(report: CrawlReport) -> None:
     domain_examples = []
     depth_examples = []
     for record in report.records:
+        if record.scrape_result is None:
+            continue
         for result in record.scrape_result.rejected_results:
             if result.outcome == "rejected_domain" and len(domain_examples) < 5:
                 domain_examples.append(result.message)

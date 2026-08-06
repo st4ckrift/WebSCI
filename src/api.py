@@ -36,6 +36,7 @@ class ApiState:
 
 class CrawlRequest(BaseModel):
     seeds: list[str]
+    resume_job_id: str | None = None
 
 
 def _build_engine(project_root: Path) -> HybridSearchEngine:
@@ -156,7 +157,7 @@ def create_app(project_root: str | Path) -> FastAPI:
     async def start_crawl(request: Request, body: CrawlRequest) -> JSONResponse:
         state: ApiState = request.app.state.api
         try:
-            job = state.manager.start_crawl(body.seeds)
+            job = state.manager.start_crawl(body.seeds, resume_job_id=body.resume_job_id)
         except CrawlAlreadyRunningError as exc:
             raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
         except CrawlManagerError as exc:

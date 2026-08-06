@@ -44,3 +44,29 @@ Policy:
 
 Reason:
 FTS hits frequently occur hundreds of characters into long documentation pages. Anchoring on the document start produced snippets that never showed the matched term, so keyword results looked unrelated to the query.
+
+## Phase 12 incremental crawl pipeline
+
+### Conditional fetching
+
+The fetcher sends `If-None-Match` and `If-Modified-Since` headers when stored ETag or Last-Modified values exist for a URL. HTTP 304 responses skip body download, scraping, and indexing.
+
+### Content change detection
+
+When conditional requests are unavailable or the server returns 200, the extracted content SHA-256 hash is compared against the stored hash. Matching hashes skip indexing; only the `fetched_at` timestamp and HTTP metadata are updated.
+
+### Incremental crawl frontier
+
+Subsequent crawls re-enqueue all previously-completed frontier URLs as pending via `mark_done_to_pending()` rather than resetting the frontier. This preserves link discovery from prior crawls and enables efficient re-checking.
+
+### Resume support
+
+Interrupted crawls leave pending URLs in the frontier. Resuming continues from where the interrupt occurred. The Frontier's existing `_recover_in_progress_rows()` resets any in-progress entries to pending on startup.
+
+### Crawl statistics
+
+Statistics now track `new_pages`, `updated_pages`, and `unchanged_pages` alongside existing `pages_indexed`, `duplicates`, `skipped`, and `failed` counters. The `crawl_job_urls` table records per-URL category assignments including the new categories.
+
+### Database migration
+
+New columns `etag TEXT` and `last_modified TEXT` are added to the `pages` table, and `new_pages`, `updated_pages`, `unchanged_pages` to `crawl_jobs`, via `ALTER TABLE ADD COLUMN` for backward compatibility with existing databases.

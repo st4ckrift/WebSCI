@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import random
 import re
 import time
@@ -45,7 +46,7 @@ class BaseFetcher(Protocol):
     async def close(self) -> None:
         ...
 
-    async def fetch(self, url: str) -> "FetchResult":
+    async def fetch(self, url: str, *, conditional_headers: dict[str, str] | None = None) -> "FetchResult":
         ...
 
 
@@ -59,6 +60,15 @@ class FetchResult:
     encoding: str | None
     html_text: str
     fetched_at: str
+    is_not_modified: bool = False
+
+    @property
+    def etag(self) -> str | None:
+        return self.headers.get("etag")
+
+    @property
+    def last_modified(self) -> str | None:
+        return self.headers.get("last-modified")
 
 
 @dataclass
@@ -71,14 +81,15 @@ class RobotsPolicy:
 class CrawlRecord:
     frontier_url: str
     page_record: PageRecord | None
-    scrape_result: ScrapeResult
+    scrape_result: ScrapeResult | None
+    change_status: str | None = None
 
 
 @dataclass(frozen=True)
 class CrawlEvent:
     """Lifecycle event emitted while a crawl runs."""
 
-    kind: str  # one of: fetching, indexed, duplicate, skipped, failed
+    kind: str
     url: str
     reason: str | None = None
     title: str | None = None
@@ -94,6 +105,9 @@ class CrawlReport:
     extracted_count: int
     total_extraction_length: int
     records: list[CrawlRecord]
+    new_pages: int = 0
+    updated_pages: int = 0
+    unchanged_pages: int = 0
 
 
 class HttpxFetcher:
@@ -107,14 +121,31 @@ class HttpxFetcher:
     async def close(self) -> None:
         return None
 
-    async def fetch(self, url: str) -> FetchResult:
+    async def fetch(self, url: str, *, conditional_headers: dict[str, str] | None = None) -> FetchResult:
+        headers = {"User-Agent": self.user_agent}
+        if conditional_headers:
+            headers.update(conditional_headers)
         try:
             async with httpx.AsyncClient(
                 follow_redirects=True,
-                headers={"User-Agent": self.user_agent},
+                headers=headers,
                 timeout=self.timeout_seconds,
             ) as client:
                 response = await client.get(url)
+                if response.status_code == 304:
+                    logger.info("HTTP 304")
+                    logger.info("Skipping download")
+                    return FetchResult(
+                        original_url=url,
+                        final_url=str(response.url),
+                        http_status=304,
+                        headers=dict(response.headers.items()),
+                        content_type=response.headers.get("content-type"),
+                        encoding=None,
+                        html_text="",
+                        fetched_at=_utc_now(),
+                        is_not_modified=True,
+                    )
                 response.raise_for_status()
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
@@ -166,6 +197,7 @@ class PlaywrightFetcher:
         self._robots_fetch_count: dict[str, int] = {}
         self._domain_locks: dict[str, asyncio.Lock] = {}
         self._last_request_at: dict[str, float] = {}
+        self._http_client: httpx.AsyncClient | None = None
 
     async def start(self) -> None:
         if self._browser is not None:
@@ -181,6 +213,11 @@ class PlaywrightFetcher:
         self._browser = await self._playwright.chromium.launch(headless=True)
         self._context = await self._browser.new_context(user_agent=self.config.politeness.user_agent)
         self._browser_instance_id = id(self._browser)
+        self._http_client = httpx.AsyncClient(
+            headers={"User-Agent": self.config.politeness.user_agent},
+            follow_redirects=True,
+            timeout=20.0,
+        )
         logger.info("Browser started.")
         logger.info("Browser instance id: %s", self._browser_instance_id)
 
@@ -196,8 +233,11 @@ class PlaywrightFetcher:
             await self._playwright.stop()
             self._playwright = None
         await self._client.aclose()
+        if self._http_client is not None:
+            await self._http_client.aclose()
+            self._http_client = None
 
-    async def fetch(self, url: str) -> FetchResult:
+    async def fetch(self, url: str, *, conditional_headers: dict[str, str] | None = None) -> FetchResult:
         if self._browser is None or self._context is None:
             raise FetchFailure(category="unexpected_error", url=url, message="Playwright browser has not been started.")
 
@@ -210,6 +250,30 @@ class PlaywrightFetcher:
             logger.info("Using existing browser instance...")
             logger.info("Browser instance id: %s", self._browser_instance_id)
             await self._apply_robots_and_delay(url)
+
+            if conditional_headers and self._http_client is not None:
+                try:
+                    head_headers = {"User-Agent": self.config.politeness.user_agent}
+                    head_headers.update(conditional_headers)
+                    head_response = await self._http_client.head(url, headers=head_headers)
+                    if head_response.status_code == 304:
+                        logger.info("HTTP 304")
+                        logger.info("Skipping download")
+                        self._record_request_finished(domain)
+                        return FetchResult(
+                            original_url=url,
+                            final_url=str(head_response.url),
+                            http_status=304,
+                            headers=dict(head_response.headers.items()),
+                            content_type=head_response.headers.get("content-type"),
+                            encoding=None,
+                            html_text="",
+                            fetched_at=_utc_now(),
+                            is_not_modified=True,
+                        )
+                except Exception:
+                    pass
+
             page = await self._context.new_page()
             try:
                 response = await page.goto(
@@ -358,6 +422,9 @@ async def crawl_pending_urls(
     failed_count = 0
     extracted_count = 0
     total_extraction_length = 0
+    new_pages = 0
+    updated_pages = 0
+    unchanged_pages = 0
     records: list[CrawlRecord] = []
     try:
         while True:
@@ -385,7 +452,41 @@ async def crawl_pending_urls(
                 await on_event(CrawlEvent(kind="fetching", url=entry.url))
 
             try:
-                result = await fetcher.fetch(entry.url)
+                existing_page = storage.find_by_url(entry.url)
+                conditional_headers: dict[str, str] = {}
+                if existing_page is not None:
+                    if existing_page.etag:
+                        conditional_headers["If-None-Match"] = existing_page.etag
+                        logger.info("Sending If-None-Match: %s", existing_page.etag)
+                    if existing_page.last_modified:
+                        conditional_headers["If-Modified-Since"] = existing_page.last_modified
+                        logger.info("Sending If-Modified-Since: %s", existing_page.last_modified)
+
+                result = await fetcher.fetch(entry.url, conditional_headers=conditional_headers or None)
+
+                if result.is_not_modified:
+                    frontier.mark_done(entry.url, "done")
+                    unchanged_pages += 1
+                    storage.update_fetched_at(
+                        entry.url,
+                        result.fetched_at,
+                        etag=result.etag,
+                        last_modified=result.last_modified,
+                    )
+                    if on_event is not None:
+                        title = existing_page.title if existing_page else None
+                        await on_event(CrawlEvent(kind="unchanged", url=entry.url, title=title))
+                    records.append(CrawlRecord(
+                        frontier_url=entry.url,
+                        page_record=existing_page,
+                        scrape_result=None,
+                        change_status="unchanged",
+                    ))
+                    processed_count += 1
+                    if progress_interval > 0 and processed_count % progress_interval == 0:
+                        _log_progress(frontier, processed_count)
+                    continue
+
                 frontier.mark_done(entry.url, "done")
                 logger.info("HTTP %s", result.http_status)
                 scrape_result = scraper.scrape(
@@ -395,39 +496,97 @@ async def crawl_pending_urls(
                     frontier=frontier,
                 )
                 page_record = None
+                change_status: str | None = None
                 if scrape_result.page is not None:
                     extracted_count += 1
                     total_extraction_length += len(scrape_result.page.text)
-                    storage_result = storage.save_page(
-                        url=scrape_result.page.url,
-                        title=scrape_result.page.title,
-                        text=scrape_result.page.text,
-                        html_text=result.html_text,
-                        fetched_at=result.fetched_at,
-                        http_status=result.http_status,
-                    )
-                    page_record = storage_result.page
-                    stored_count += 1
-                    if storage_result.duplicate:
-                        duplicate_count += 1
-                        if on_event is not None:
+
+                    if existing_page is not None:
+                        new_hash = hashlib.sha256(scrape_result.page.text.strip().encode("utf-8")).hexdigest()
+                        if new_hash == existing_page.content_hash:
+                            logger.info("Content hash unchanged")
+                            logger.info("Skipping indexing")
+                            unchanged_pages += 1
+                            change_status = "unchanged"
+                            storage.update_fetched_at(
+                                scrape_result.page.url,
+                                result.fetched_at,
+                                etag=result.etag,
+                                last_modified=result.last_modified,
+                            )
+                            page_record = storage.find_by_url(scrape_result.page.url)
+                            if on_event is not None:
+                                await on_event(CrawlEvent(
+                                    kind="unchanged",
+                                    url=scrape_result.page.url,
+                                    title=scrape_result.page.title,
+                                ))
+                        else:
+                            logger.info("Content changed")
+                            logger.info("Updating embeddings")
+                            updated_pages += 1
+                            change_status = "updated"
+                            storage_result = storage.save_page(
+                                url=scrape_result.page.url,
+                                title=scrape_result.page.title,
+                                text=scrape_result.page.text,
+                                html_text=result.html_text,
+                                fetched_at=result.fetched_at,
+                                http_status=result.http_status,
+                                etag=result.etag,
+                                last_modified=result.last_modified,
+                            )
+                            page_record = storage_result.page
+                            stored_count += 1
+                            if storage_result.duplicate:
+                                duplicate_count += 1
+                                if on_event is not None:
+                                    await on_event(CrawlEvent(
+                                        kind="duplicate",
+                                        url=storage_result.page.url,
+                                        title=storage_result.page.title,
+                                    ))
+                            elif on_event is not None:
+                                await on_event(CrawlEvent(
+                                    kind="updated",
+                                    url=storage_result.page.url,
+                                    title=storage_result.page.title,
+                                ))
+                    else:
+                        new_pages += 1
+                        change_status = "new"
+                        storage_result = storage.save_page(
+                            url=scrape_result.page.url,
+                            title=scrape_result.page.title,
+                            text=scrape_result.page.text,
+                            html_text=result.html_text,
+                            fetched_at=result.fetched_at,
+                            http_status=result.http_status,
+                            etag=result.etag,
+                            last_modified=result.last_modified,
+                        )
+                        page_record = storage_result.page
+                        stored_count += 1
+                        if storage_result.duplicate:
+                            duplicate_count += 1
+                            if on_event is not None:
+                                await on_event(
+                                    CrawlEvent(
+                                        kind="duplicate",
+                                        url=storage_result.page.url,
+                                        title=storage_result.page.title,
+                                    )
+                                )
+                        elif on_event is not None:
                             await on_event(
                                 CrawlEvent(
-                                    kind="duplicate",
+                                    kind="indexed",
                                     url=storage_result.page.url,
                                     title=storage_result.page.title,
                                 )
                             )
-                    elif on_event is not None:
-                        await on_event(
-                            CrawlEvent(
-                                kind="indexed",
-                                url=storage_result.page.url,
-                                title=storage_result.page.title,
-                            )
-                        )
                     logger.info("Saved HTML:")
-                    logger.info("%s", storage_result.page.raw_html_path)
+                    logger.info("%s", page_record.raw_html_path if page_record else "(skipped)")
                 elif on_event is not None:
                     await on_event(
                         CrawlEvent(
@@ -436,8 +595,12 @@ async def crawl_pending_urls(
                             reason="extraction_below_min_text_length",
                         )
                     )
-                frontier.mark_done(entry.url, "done")
-                records.append(CrawlRecord(frontier_url=entry.url, page_record=page_record, scrape_result=scrape_result))
+                records.append(CrawlRecord(
+                    frontier_url=entry.url,
+                    page_record=page_record,
+                    scrape_result=scrape_result,
+                    change_status=change_status,
+                ))
                 processed_count += 1
                 if progress_interval > 0 and processed_count % progress_interval == 0:
                     _log_progress(frontier, processed_count)
@@ -473,6 +636,9 @@ async def crawl_pending_urls(
         extracted_count=extracted_count,
         total_extraction_length=total_extraction_length,
         records=records,
+        new_pages=new_pages,
+        updated_pages=updated_pages,
+        unchanged_pages=unchanged_pages,
     )
 
 
@@ -509,7 +675,7 @@ def _find_rendered_only_marker(http_html: str, rendered_html: str) -> str:
         if marker not in http_html and marker in rendered_html:
             return marker
 
-    quote_match = re.search(r"<span class=\"text\"[^>]*>(.*?)</span>", rendered_html, re.DOTALL)
+    quote_match = re.search(r'<span class=\"text\"[^>]*>(.*?)</span>', rendered_html, re.DOTALL)
     if quote_match and quote_match.group(0) not in http_html:
         return quote_match.group(1).strip()
 
