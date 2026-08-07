@@ -247,3 +247,66 @@ def load_config(path: str | Path) -> AppConfig:
             _require_key(data, "embedding_model"), "embedding_model"
         ),
     )
+
+
+def load_config_with_overrides(
+    path: str | Path,
+    *,
+    seeds: list[str] | None = None,
+    allowed_domains: list[str] | None = None,
+    max_depth: int | None = None,
+    max_pages: int | None = None,
+) -> AppConfig:
+    from dataclasses import replace
+    from urllib.parse import urlparse
+
+    config_path = Path(path)
+    if config_path.exists():
+        config = load_config(config_path)
+    else:
+        config = AppConfig(
+            seeds=seeds or ["https://fastapi.tiangolo.com/"],
+            allowed_domains=allowed_domains or ["fastapi.tiangolo.com"],
+            max_depth=3,
+            max_pages=500,
+            concurrency=ConcurrencyConfig(global_limit=5, per_domain=2),
+            politeness=PolitenessConfig(
+                min_delay_seconds=1.5,
+                user_agent="WebCrawlerIndexer/0.1 (+contact: your-email@example.com)",
+            ),
+            retries=RetryConfig(max_retries=2),
+            fetch=FetchConfig(robots_timeout_seconds=10.0, jitter_seconds=0.5),
+            playwright=PlaywrightConfig(
+                wait_until="domcontentloaded",
+                navigation_timeout_ms=30000,
+                stabilization_delay_ms=1000,
+            ),
+            scraper=ScraperConfig(min_text_length=200),
+            indexing=IndexingConfig(embedding_batch_size=32),
+            embedding_model="all-MiniLM-L6-v2",
+        )
+
+    new_seeds = list(seeds) if seeds else list(config.seeds)
+    new_allowed_domains = (
+        list(allowed_domains) if allowed_domains else list(config.allowed_domains)
+    )
+
+    if seeds and not allowed_domains:
+        extracted: list[str] = []
+        for seed in seeds:
+            parsed = urlparse(seed)
+            hostname = parsed.hostname or (
+                parsed.netloc.split(":")[0] if parsed.netloc else ""
+            )
+            if hostname and hostname not in extracted:
+                extracted.append(hostname)
+        if extracted:
+            new_allowed_domains = extracted
+
+    return replace(
+        config,
+        seeds=new_seeds,
+        allowed_domains=new_allowed_domains,
+        max_depth=max_depth if max_depth is not None else config.max_depth,
+        max_pages=max_pages if max_pages is not None else config.max_pages,
+    )

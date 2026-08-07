@@ -21,6 +21,7 @@ from src.frontier import Frontier
 from src.indexer import PageIndexer
 from src.scraper import Scraper
 from src.storage import PageStorage
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Synthetic pages (URL-keyed)

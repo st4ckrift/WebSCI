@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from src.api import create_app
-from src.config import load_config
+from src.config import load_config, load_config_with_overrides
 from src.crawler import (
     CrawlReport,
     HttpxFetcher,
@@ -32,105 +32,268 @@ def safe_output(value: object) -> str:
     return text.encode(encoding, errors="replace").decode(encoding)
 
 
+import argparse
+
+
+def _collect_urls_and_domains(
+    parsed_args: argparse.Namespace,
+) -> tuple[list[str] | None, list[str] | None]:
+    urls: list[str] = []
+    if getattr(parsed_args, "urls", None):
+        urls.extend(parsed_args.urls)
+    if getattr(parsed_args, "flag_urls", None):
+        urls.extend(parsed_args.flag_urls)
+    if getattr(parsed_args, "seed_urls", None):
+        urls.extend(parsed_args.seed_urls)
+    if getattr(parsed_args, "seeds_list", None):
+        for item in parsed_args.seeds_list:
+            for s in item.split(","):
+                s = s.strip()
+                if s:
+                    urls.append(s)
+
+    deduped_urls: list[str] = []
+    for u in urls:
+        if u not in deduped_urls:
+            deduped_urls.append(u)
+
+    domains: list[str] = []
+    if getattr(parsed_args, "flag_domains", None):
+        domains.extend(parsed_args.flag_domains)
+    if getattr(parsed_args, "domains_list", None):
+        for item in parsed_args.domains_list:
+            for d in item.split(","):
+                d = d.strip()
+                if d:
+                    domains.append(d)
+
+    deduped_domains: list[str] = []
+    for d in domains:
+        if d not in deduped_domains:
+            deduped_domains.append(d)
+
+    return (
+        deduped_urls if deduped_urls else None,
+        deduped_domains if deduped_domains else None,
+    )
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python main.py",
+        description="WebCrawler Indexer - Phased crawler, dynamic renderer, vector indexer, and hybrid search engine.",
+    )
+    subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
+
+    # crawl
+    crawl_parser = subparsers.add_parser(
+        "crawl", help="Run asynchronous web crawler with config or CLI seed URLs"
+    )
+    crawl_parser.add_argument("urls", nargs="*", help="Seed URLs to crawl")
+    crawl_parser.add_argument(
+        "-u",
+        "--url",
+        action="append",
+        dest="flag_urls",
+        help="Target URL to crawl (can be specified multiple times)",
+    )
+    crawl_parser.add_argument(
+        "-s",
+        "--seed",
+        action="append",
+        dest="seed_urls",
+        help="Seed URL to crawl (alias for --url)",
+    )
+    crawl_parser.add_argument(
+        "--seeds",
+        action="append",
+        dest="seeds_list",
+        help="Comma-separated or repeated seed URLs",
+    )
+    crawl_parser.add_argument("--max-depth", type=int, help="Override max depth")
+    crawl_parser.add_argument("--max-pages", type=int, help="Override max pages")
+    crawl_parser.add_argument(
+        "-d",
+        "--allowed-domain",
+        action="append",
+        dest="flag_domains",
+        help="Allowed domain override",
+    )
+    crawl_parser.add_argument(
+        "--allowed-domains",
+        action="append",
+        dest="domains_list",
+        help="Comma-separated allowed domains",
+    )
+    crawl_parser.add_argument(
+        "--config", type=Path, default=None, help="Path to config.yaml"
+    )
+
+    # config
+    config_parser = subparsers.add_parser(
+        "config", help="Preview runtime configuration with optional CLI overrides"
+    )
+    config_parser.add_argument("urls", nargs="*", help="Seed URLs to inspect configuration for")
+    config_parser.add_argument(
+        "-u", "--url", action="append", dest="flag_urls", help="Target URL"
+    )
+    config_parser.add_argument(
+        "-s", "--seed", action="append", dest="seed_urls", help="Seed URL"
+    )
+    config_parser.add_argument(
+        "--seeds", action="append", dest="seeds_list", help="Comma-separated or repeated seed URLs"
+    )
+    config_parser.add_argument("--max-depth", type=int, help="Max crawl depth")
+    config_parser.add_argument("--max-pages", type=int, help="Max pages to crawl")
+    config_parser.add_argument(
+        "-d", "--allowed-domain", action="append", dest="flag_domains", help="Allowed domain"
+    )
+    config_parser.add_argument(
+        "--allowed-domains", action="append", dest="domains_list", help="Comma-separated allowed domains"
+    )
+    config_parser.add_argument(
+        "--config", type=Path, default=None, help="Path to config.yaml"
+    )
+
+    # search
+    search_parser = subparsers.add_parser("search", help="Execute hybrid search query")
+    search_parser.add_argument("query", nargs="*", help="Search query string")
+    search_parser.add_argument(
+        "--k", type=int, help="Number of top search results to return"
+    )
+
+    # compare-render
+    compare_parser = subparsers.add_parser(
+        "compare-render", help="Compare HTTP fetch vs Playwright rendering"
+    )
+    compare_parser.add_argument(
+        "url",
+        nargs="?",
+        default=None,
+        help="Target URL to test rendering",
+    )
+    compare_parser.add_argument(
+        "-u", "--url", dest="flag_url", help="Target URL to test rendering (flag)"
+    )
+
+    # index & reindex
+    index_parser = subparsers.add_parser("index", help="Build or update search indexes")
+    index_parser.add_argument(
+        "--rebuild", action="store_true", help="Rebuild indexes from scratch"
+    )
+
+    subparsers.add_parser("reindex", help="Rebuild search indexes from scratch")
+
+    # Service & maintenance commands
+    subparsers.add_parser("api", help="Launch FastAPI web service")
+    subparsers.add_parser("serve", help="Launch FastAPI web service (alias for api)")
+    subparsers.add_parser("verify", help="Verify database and index consistency")
+    subparsers.add_parser("repair", help="Repair index inconsistencies")
+    subparsers.add_parser("vacuum", help="Vacuum SQLite database")
+    subparsers.add_parser("frontier-demo", help="Run frontier demo")
+    subparsers.add_parser("crawl-demo", help="Run crawl demo")
+    subparsers.add_parser("storage-demo", help="Run storage demo")
+
+    return parser
+
+
 def main() -> int:
     configure_logging()
-    args = sys.argv[1:]
-    valid_compare = len(args) >= 1 and args[0] == "compare-render"
-    valid_search = len(args) >= 1 and args[0] == "search"
-    if (
-        args
-        and args
-        not in (
-            ["verify"],
-            ["repair"],
-            ["vacuum"],
-            ["config"],
-            ["frontier-demo"],
-            ["crawl"],
-            ["crawl-demo"],
-            ["storage-demo"],
-            ["index"],
-            ["reindex"],
-            ["api"],
-            ["serve"],
+    project_root = Path(__file__).resolve().parent
+
+    parser = build_arg_parser()
+    try:
+        parsed = parser.parse_args()
+    except SystemExit as exc:
+        return exc.code
+
+    command = parsed.command
+
+    if command is None:
+        config_path = project_root / "config.yaml"
+        config = load_config(config_path)
+        print(config)
+        return 0
+
+    config_path = getattr(parsed, "config", None) or (project_root / "config.yaml")
+    cli_urls, cli_domains = _collect_urls_and_domains(parsed)
+    max_depth = getattr(parsed, "max_depth", None)
+    max_pages = getattr(parsed, "max_pages", None)
+
+    try:
+        config = load_config_with_overrides(
+            config_path,
+            seeds=cli_urls,
+            allowed_domains=cli_domains,
+            max_depth=max_depth,
+            max_pages=max_pages,
         )
-        and not valid_compare
-        and not valid_search
-    ):
-        print(
-            'Usage: python main.py [config|frontier-demo|crawl|crawl-demo|storage-demo|index|reindex|search "query"|api|serve|compare-render [url]]'
-        )
+    except Exception as exc:
+        print(f"Configuration error: {exc}")
         return 1
 
-    config_path = Path(__file__).resolve().parent / "config.yaml"
-    config = load_config(config_path)
-
-    if args == ["frontier-demo"]:
-        run_frontier_demo(config, config_path.parent)
+    if command == "config":
+        print(config)
         return 0
 
-    if args == ["crawl"]:
-        asyncio.run(run_crawl(config, config_path.parent))
+    if command == "crawl":
+        asyncio.run(run_crawl(config, project_root))
         return 0
 
-    if args == ["crawl-demo"]:
-        asyncio.run(run_crawl_demo(config, config_path.parent))
+    if command == "crawl-demo":
+        asyncio.run(run_crawl_demo(config, project_root))
         return 0
 
-    if args == ["storage-demo"]:
+    if command == "frontier-demo":
+        run_frontier_demo(config, project_root)
+        return 0
+
+    if command == "storage-demo":
         asyncio.run(run_storage_demo(config))
         return 0
 
-    if args == ["verify"]:
+    if command == "verify":
         run_verify(config_path)
         return 0
 
-    if args == ["repair"]:
+    if command == "repair":
         run_repair(config_path)
         return 0
 
-    if args == ["vacuum"]:
+    if command == "vacuum":
         run_vacuum(config_path)
         return 0
 
-    if args == ["index"]:
-        run_index(config, config_path.parent, rebuild=False)
+    if command == "index":
+        rebuild = getattr(parsed, "rebuild", False)
+        run_index(config, project_root, rebuild=rebuild)
         return 0
 
-    if args == ["reindex"]:
-        run_index(config, config_path.parent, rebuild=True)
+    if command == "reindex":
+        run_index(config, project_root, rebuild=True)
         return 0
 
-    if args in (["api"], ["serve"]):
-        run_api(config_path.parent)
+    if command in ("api", "serve"):
+        run_api(project_root)
         return 0
 
-    if valid_search:
-        top_k = None
-        query_parts = list(args[1:])
-        if "--k" in query_parts:
-            flag_index = query_parts.index("--k")
-            if flag_index + 1 < len(query_parts):
-                try:
-                    top_k = int(query_parts[flag_index + 1])
-                except ValueError:
-                    top_k = None
-                del query_parts[flag_index : flag_index + 2]
-        query = " ".join(query_parts).strip()
+    if command == "search":
+        top_k = parsed.k
+        query = " ".join(parsed.query).strip() if parsed.query else ""
         if not query:
             print("Search query cannot be empty.")
             print('Usage: python main.py search "your query" [--k N]')
             return 2
-        run_search(config, config_path.parent, query, top_k=top_k)
+        run_search(config, project_root, query, top_k=top_k)
         return 0
 
-    if valid_compare:
-        url = args[1] if len(args) > 1 else "https://quotes.toscrape.com/js/"
+    if command == "compare-render":
+        url = parsed.flag_url or parsed.url or "https://quotes.toscrape.com/js/"
         asyncio.run(run_render_comparison(config, url))
         return 0
 
-    print(config)
     return 0
+
 
 
 def run_api(project_root: Path) -> None:
