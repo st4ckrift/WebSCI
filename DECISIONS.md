@@ -91,3 +91,14 @@ Three new CLI commands were introduced in `src/maintenance.py`:
 ### Graceful shutdown
 
 Interrupting crawls (`Ctrl+C` / `SIGINT`) is caught in `main.py`, logging the event before closing Playwright and HTTPx seamlessly via standard `try...finally` block flows. Similarly, `lifespan` in `api.py` safely cancels active crawl tasks upon Uvicorn shutdown.
+
+## 2.0
+
+- **One queue per crawl** (`crawl_queue`), so page limits and resume belong to a job. This replaces the shared frontier and "re-enqueue done URLs". The old `frontier` table is left in place, unused.
+- **Page identity is the URL after redirects.** The declared canonical URL is ignored: sites set it wrongly, and lookups use the URL that was fetched.
+- **HTTP first.** A browser is used only for scripted pages with too little text or unmatched fields. Browser-rendered pages are never requested conditionally, because an unchanged HTML shell says nothing about the data.
+- **Conditional requests need saved links** (`fetch_signature`), so a 304 can still extend the crawl.
+- **robots.txt follows RFC 9309:** 4xx allows, 5xx blocks.
+- **Chunks of 200 tokens with 40 overlap,** because the default model reads at most 256.
+- **Job liveness uses a process ID and heartbeat,** so one process cannot mark another's live crawl as failed.
+- **Upgrade from 1.0 is in place:** columns are added, the keyword index is rebuilt once, and the old vector collection is removed only after the new one is filled.

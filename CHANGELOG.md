@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.0.0
+
+### Added
+- `websci` command with live progress; `crawl` also indexes.
+- `inspect`, `pages`, `show`, `export` (JSONL, CSV, Markdown), `jobs`, `doctor`, `init`.
+- HTTP-first fetching with Chromium only when needed (`--render`).
+- Field extraction with CSS selectors.
+- Chunked embeddings, so search covers whole pages.
+- Test suite and CI.
+
+### Fixed
+- Crawls ran one page at a time; concurrency settings now apply.
+- `max_pages` counted pages from earlier crawls, and crawls shared one queue.
+- Links on short pages were dropped.
+- Pages were stored under their declared canonical URL, so re-crawl checks missed them.
+- Redirects could leave the allowed domains.
+- Permanent errors were retried, and retries had no backoff.
+- `verify` and `repair` missed absent keyword rows, and rebuilding re-added deleted pages.
+- Deleted pages that returned stayed hidden.
+- Search returned nothing unless a query word matched literally.
+- API search blocked other requests; `/stats` failed before the first index.
+- Failed commands exited with status 0.
+
+### Changed
+- Python 3.11 or newer. The package is `websci` (was `src`).
+- An unreachable or erroring `robots.txt` now blocks the site.
+- See [upgrade notes](guide.md#14-upgrading-from-10).
+
+### Removed
+- Demo commands, `validate.py` (it erased the pages table), `demo.sh`, `release_summary.txt`.
+
 ## 1.0.0 - WebSCI Complete
 
 ### Phase 14: Final Validation
