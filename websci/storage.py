@@ -6,8 +6,8 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.frontier import normalize_url
-from src.logging_utils import get_logger
+from websci.frontier import normalize_url
+from websci.logging_utils import get_logger
 
 logger = get_logger(__name__)
 

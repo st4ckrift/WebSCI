@@ -6,9 +6,9 @@ from dataclasses import dataclass
 import trafilatura
 from bs4 import BeautifulSoup
 
-from src.config import AppConfig
-from src.frontier import AddResult, Frontier, FrontierError, normalize_url
-from src.logging_utils import get_logger
+from websci.config import AppConfig
+from websci.frontier import AddResult, Frontier, FrontierError, normalize_url
+from websci.logging_utils import get_logger
 
 logger = get_logger(__name__)
 

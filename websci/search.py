@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from src.config import AppConfig
-from src.indexer import COLLECTION_NAME
-from src.logging_utils import get_logger
+from websci.config import AppConfig
+from websci.indexer import COLLECTION_NAME
+from websci.logging_utils import get_logger
 
 logger = get_logger(__name__)
 

@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
-from src.config import AppConfig
-from src.logging_utils import get_logger
+from websci.config import AppConfig
+from websci.logging_utils import get_logger
 
 logger = get_logger(__name__)
 

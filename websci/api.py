@@ -13,12 +13,12 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from src.config import AppConfig, load_config
-from src.crawl_manager import CrawlAlreadyRunningError, CrawlManager, CrawlManagerError
-from src.indexer import COLLECTION_NAME
-from src.logging_utils import configure_logging, get_logger
-from src.metrics import get_metrics_registry
-from src.search import HybridSearchEngine, SearchError
+from websci.config import AppConfig, load_config
+from websci.crawl_manager import CrawlAlreadyRunningError, CrawlManager, CrawlManagerError
+from websci.indexer import COLLECTION_NAME
+from websci.logging_utils import configure_logging, get_logger
+from websci.metrics import get_metrics_registry
+from websci.search import HybridSearchEngine, SearchError
 
 logger = get_logger(__name__)
 

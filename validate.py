@@ -15,12 +15,12 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from src.config import ScraperConfig, load_config
-from src.crawler import CrawlEvent, FetchFailure, FetchResult, crawl_pending_urls
-from src.frontier import Frontier
-from src.indexer import PageIndexer
-from src.scraper import Scraper
-from src.storage import PageStorage
+from websci.config import ScraperConfig, load_config
+from websci.crawler import CrawlEvent, FetchFailure, FetchResult, crawl_pending_urls
+from websci.frontier import Frontier
+from websci.indexer import PageIndexer
+from websci.scraper import Scraper
+from websci.storage import PageStorage
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------

@@ -2,8 +2,8 @@ import sqlite3
 import time
 from pathlib import Path
 
-from src.config import load_config
-from src.indexer import PageIndexer
+from websci.config import load_config
+from websci.indexer import PageIndexer
 
 
 def run_verify(config_path: Path):

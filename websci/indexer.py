@@ -7,9 +7,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from src.config import AppConfig
-from src.logging_utils import get_logger
-from src.metrics import get_metrics_registry
+from websci.config import AppConfig
+from websci.logging_utils import get_logger
+from websci.metrics import get_metrics_registry
 
 logger = get_logger(__name__)
 

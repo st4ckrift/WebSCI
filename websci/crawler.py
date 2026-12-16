@@ -15,12 +15,12 @@ from urllib.robotparser import RobotFileParser
 import httpx
 from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
 
-from src.config import AppConfig
-from src.frontier import Frontier
-from src.logging_utils import get_logger
-from src.metrics import get_metrics_registry
-from src.scraper import Scraper, ScrapeResult
-from src.storage import PageRecord, PageStorage
+from websci.config import AppConfig
+from websci.frontier import Frontier
+from websci.logging_utils import get_logger
+from websci.metrics import get_metrics_registry
+from websci.scraper import Scraper, ScrapeResult
+from websci.storage import PageRecord, PageStorage
 
 logger = get_logger(__name__)
 

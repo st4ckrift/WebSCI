@@ -13,13 +13,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from src.config import AppConfig
-from src.crawler import CrawlEvent, PlaywrightFetcher, crawl_pending_urls
-from src.frontier import Frontier, FrontierError, normalize_url
-from src.indexer import PageIndexer
-from src.logging_utils import get_logger
-from src.scraper import Scraper
-from src.storage import PageStorage
+from websci.config import AppConfig
+from websci.crawler import CrawlEvent, PlaywrightFetcher, crawl_pending_urls
+from websci.frontier import Frontier, FrontierError, normalize_url
+from websci.indexer import PageIndexer
+from websci.logging_utils import get_logger
+from websci.scraper import Scraper
+from websci.storage import PageStorage
 
 logger = get_logger(__name__)
 

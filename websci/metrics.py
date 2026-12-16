@@ -1,7 +1,7 @@
 import sqlite3
 from pathlib import Path
 
-from src.logging_utils import get_logger
+from websci.logging_utils import get_logger
 
 logger = get_logger(__name__)
 

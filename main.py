@@ -6,22 +6,22 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from src.api import create_app
-from src.config import load_config, load_config_with_overrides
-from src.crawler import (
+from websci.api import create_app
+from websci.config import load_config, load_config_with_overrides
+from websci.crawler import (
     CrawlReport,
     HttpxFetcher,
     PlaywrightFetcher,
     compare_http_vs_rendered,
     crawl_pending_urls,
 )
-from src.frontier import Frontier
-from src.indexer import PageIndexer
-from src.logging_utils import configure_logging, get_logger
-from src.maintenance import run_repair, run_vacuum, run_verify
-from src.scraper import Scraper
-from src.search import HybridSearchEngine
-from src.storage import PageRecord, PageStorage
+from websci.frontier import Frontier
+from websci.indexer import PageIndexer
+from websci.logging_utils import configure_logging, get_logger
+from websci.maintenance import run_repair, run_vacuum, run_verify
+from websci.scraper import Scraper
+from websci.search import HybridSearchEngine
+from websci.storage import PageRecord, PageStorage
 
 logger = get_logger(__name__)
 
