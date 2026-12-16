@@ -1,315 +1,173 @@
+"""Keeping the keyword and vector indexes in step with stored pages."""
+
 from __future__ import annotations
 
-import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
+from websci import vectors
 from websci.config import AppConfig
+from websci.db import connect, init_db, rebuild_fts
+from websci.embeddings import Embedder
 from websci.logging_utils import get_logger
-from websci.metrics import get_metrics_registry
+from websci.metrics import MetricsRegistry
 
 logger = get_logger(__name__)
-
-COLLECTION_NAME = "pages"
 
 
 @dataclass(frozen=True)
 class IndexReport:
-    fts_pages: int
+    pages: int
     embedded_pages: int
-    chroma_documents: int
-    fts_seconds: float
-    embedding_seconds: float
-    total_seconds: float
+    chunks: int
+    seconds: float
+
+
+@dataclass(frozen=True)
+class IndexHealth:
+    pages: int
+    missing_keyword: int
+    extra_keyword: int
+    missing_vectors: int
+    extra_vectors: int
+    missing_html: int
+
+    @property
+    def ok(self) -> bool:
+        return not any((self.missing_keyword, self.extra_keyword, self.missing_vectors, self.extra_vectors))
 
 
 class PageIndexer:
-    def __init__(self, config: AppConfig, db_path: str | Path, chroma_path: str | Path):
+    def __init__(
+        self,
+        config: AppConfig,
+        db_path: str | Path,
+        chroma_path: str | Path,
+        embedder: Embedder | None = None,
+    ):
         self.config = config
         self.db_path = Path(db_path).resolve()
         self.chroma_path = Path(chroma_path).resolve()
+        self.embedder = embedder or Embedder(config.embedding_model, config.embedding_batch_size)
+        init_db(self.db_path)
 
-    def index_incremental(self) -> IndexReport:
-        start = time.perf_counter()
-        fts_start = time.perf_counter()
-        with self._connect() as connection:
-            self._ensure_fts(connection)
-            self._ensure_index_state(connection)
-            self._repair_fts_if_stale(connection)
-            fts_pages = self._count_fts(connection)
-        fts_seconds = time.perf_counter() - fts_start
+    @property
+    def version(self) -> str:
+        return f"2:{self.config.embedding_model}"
 
-        embedding_start = time.perf_counter()
-        embedded_pages = self._sync_embeddings(rebuild=False)
-        embedding_seconds = time.perf_counter() - embedding_start
-        chroma_documents = self.count_chroma_documents()
-        total_seconds = time.perf_counter() - start
-        registry = get_metrics_registry(self.db_path.parent.parent)
-        registry.observe_latency("index", total_seconds)
-        return IndexReport(
-            fts_pages=fts_pages,
-            embedded_pages=embedded_pages,
-            chroma_documents=chroma_documents,
-            fts_seconds=fts_seconds,
-            embedding_seconds=embedding_seconds,
-            total_seconds=total_seconds,
+    def index(self, *, rebuild: bool = False) -> IndexReport:
+        """Embed new and changed pages. A rebuild re-embeds everything."""
+        started = time.perf_counter()
+        store = vectors.client(self.chroma_path)
+        with connect(self.db_path) as connection:
+            row = connection.execute("SELECT value FROM meta WHERE key = 'index'").fetchone()
+        if rebuild or row is None or row["value"] != self.version:
+            # Load first so a missing model leaves the old index in place.
+            self.embedder.load()
+            self._reset(store)
+        collection = vectors.chunk_collection(store)
+        self._drop_stale(collection)
+        embedded = self._embed_pending(collection)
+        if vectors.LEGACY_COLLECTION in vectors.names(store):
+            store.delete_collection(vectors.LEGACY_COLLECTION)
+        with connect(self.db_path) as connection:
+            pages = connection.execute("SELECT COUNT(*) FROM pages WHERE deleted = 0").fetchone()[0]
+        seconds = time.perf_counter() - started
+        MetricsRegistry(self.db_path).observe_latency("index", seconds)
+        return IndexReport(pages, embedded, collection.count(), seconds)
+
+    def health(self) -> IndexHealth:
+        store = vectors.client(self.chroma_path)
+        with connect(self.db_path) as connection:
+            rows = connection.execute(
+                "SELECT rowid, url, content_hash, text, raw_html_path FROM pages WHERE deleted = 0"
+            ).fetchall()
+            keyword = {r[0] for r in connection.execute("SELECT id FROM pages_fts_docsize")}
+            state = dict(connection.execute("SELECT url, content_hash FROM page_index_state").fetchall())
+        embedded: set[str] = set()
+        if vectors.COLLECTION in vectors.names(store):
+            metadatas = vectors.chunk_collection(store).get(include=["metadatas"])["metadatas"]
+            embedded = {item["url"] for item in metadatas}
+        live_ids = {r["rowid"] for r in rows}
+        urls = {r["url"] for r in rows}
+        root = self.db_path.parent.parent
+        return IndexHealth(
+            pages=len(rows),
+            missing_keyword=len(live_ids - keyword),
+            extra_keyword=len(keyword - live_ids),
+            missing_vectors=sum(
+                1 for r in rows
+                if r["text"] and (r["url"] not in embedded or state.get(r["url"]) != r["content_hash"])
+            ),
+            extra_vectors=len(embedded - urls),
+            missing_html=sum(1 for r in rows if not (root / r["raw_html_path"]).exists()),
         )
 
-    def reindex(self) -> IndexReport:
-        start = time.perf_counter()
-        fts_start = time.perf_counter()
-        with self._connect() as connection:
-            self._ensure_index_state(connection)
-            self._clear_fts(connection)
-            self._ensure_fts(connection)
-            self._rebuild_fts(connection)
-            connection.execute("DELETE FROM page_index_state")
-            fts_pages = self._count_fts(connection)
-        fts_seconds = time.perf_counter() - fts_start
-
-        embedding_start = time.perf_counter()
-        self._clear_chroma_collection()
-        embedded_pages = self._sync_embeddings(rebuild=True)
-        embedding_seconds = time.perf_counter() - embedding_start
-        chroma_documents = self.count_chroma_documents()
-        total_seconds = time.perf_counter() - start
-        registry = get_metrics_registry(self.db_path.parent.parent)
-        registry.observe_latency("index", total_seconds)
-        return IndexReport(
-            fts_pages=fts_pages,
-            embedded_pages=embedded_pages,
-            chroma_documents=chroma_documents,
-            fts_seconds=fts_seconds,
-            embedding_seconds=embedding_seconds,
-            total_seconds=total_seconds,
-        )
-
-    def count_chroma_documents(self) -> int:
-        collection = self._get_collection()
-        return int(collection.count())
-
-    def sample_chroma_document(self) -> dict[str, Any] | None:
-        collection = self._get_collection()
-        result = collection.get(limit=1, include=["metadatas", "documents"])
-        ids = result.get("ids") or []
-        if not ids:
-            return None
-        return {
-            "id": ids[0],
-            "metadata": (result.get("metadatas") or [{}])[0],
-            "document": (result.get("documents") or [""])[0],
-        }
-
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(str(self.db_path))
-        connection.row_factory = sqlite3.Row
-        return connection
-
-    def _ensure_fts(self, connection: sqlite3.Connection) -> None:
-        connection.execute("""
-            CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts
-            USING fts5(
-                title,
-                text,
-                content='pages',
-                content_rowid='rowid'
-            )
-            """)
-        connection.executescript("""
-            CREATE TRIGGER IF NOT EXISTS pages_ai AFTER INSERT ON pages BEGIN
-                INSERT INTO pages_fts(rowid, title, text)
-                SELECT new.rowid, new.title, new.text WHERE new.deleted = 0;
-            END;
-
-            CREATE TRIGGER IF NOT EXISTS pages_ad AFTER DELETE ON pages BEGIN
-                INSERT INTO pages_fts(pages_fts, rowid, title, text)
-                VALUES ('delete', old.rowid, old.title, old.text);
-            END;
-
-            CREATE TRIGGER IF NOT EXISTS pages_au AFTER UPDATE ON pages BEGIN
-                INSERT INTO pages_fts(pages_fts, rowid, title, text)
-                VALUES ('delete', old.rowid, old.title, old.text);
-                
-                INSERT INTO pages_fts(rowid, title, text)
-                SELECT new.rowid, new.title, new.text WHERE new.deleted = 0;
-            END;
-            """)
-
-    def _clear_fts(self, connection: sqlite3.Connection) -> None:
-        connection.executescript("""
-            DROP TRIGGER IF EXISTS pages_ai;
-            DROP TRIGGER IF EXISTS pages_ad;
-            DROP TRIGGER IF EXISTS pages_au;
-            DROP TABLE IF EXISTS pages_fts;
-            """)
-
-    def _rebuild_fts(self, connection: sqlite3.Connection) -> None:
-        connection.execute("INSERT INTO pages_fts(pages_fts) VALUES ('delete-all')")
-        connection.execute("""
-            INSERT INTO pages_fts(rowid, title, text)
-            SELECT rowid, title, text
-            FROM pages
-            WHERE deleted = 0
-            """)
-
-    def _repair_fts_if_stale(self, connection: sqlite3.Connection) -> None:
-        pages_row = connection.execute("SELECT COUNT(*) AS count FROM pages").fetchone()
-        pages_count = int(pages_row["count"]) if pages_row is not None else 0
-        indexed_row = connection.execute(
-            "SELECT COUNT(*) AS count FROM pages_fts_docsize"
-        ).fetchone()
-        indexed_count = int(indexed_row["count"]) if indexed_row is not None else 0
-        if indexed_count < pages_count:
-            logger.info(
-                "FTS index is missing %s row(s); rebuilding.",
-                pages_count - indexed_count,
-            )
-            connection.execute("INSERT INTO pages_fts(pages_fts) VALUES ('rebuild')")
-
-    def _count_fts(self, connection: sqlite3.Connection) -> int:
-        row = connection.execute("SELECT COUNT(*) AS count FROM pages_fts").fetchone()
-        return int(row["count"] if row is not None else 0)
-
-    def _ensure_index_state(self, connection: sqlite3.Connection) -> None:
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS page_index_state (
-                url TEXT PRIMARY KEY,
-                content_hash TEXT NOT NULL,
-                indexed_at TIMESTAMP NOT NULL
-            )
-            """)
-
-    def _sync_embeddings(self, *, rebuild: bool) -> int:
-        self.chroma_path.mkdir(parents=True, exist_ok=True)
-        collection = self._get_collection()
-        pages = self._pages_needing_embeddings(rebuild=rebuild)
-        stale_urls = self._stale_indexed_urls()
-        if stale_urls:
-            collection.delete(ids=stale_urls)
-            with self._connect() as connection:
-                connection.executemany(
-                    "DELETE FROM page_index_state WHERE url = ?",
-                    [(url,) for url in stale_urls],
-                )
-
-        if not pages:
-            logger.info("No new or changed pages to embed.")
-            return 0
-
-        logger.info("Embedding model:")
-        logger.info("%s", self.config.embedding_model)
-        model = self._load_embedding_model()
-        embedded_count = 0
-        batch_size = self.config.indexing.embedding_batch_size
-        for batch_number, offset in enumerate(
-            range(0, len(pages), batch_size), start=1
-        ):
-            batch = pages[offset : offset + batch_size]
-            logger.info("Batch %s:", batch_number)
-            logger.info("%s pages", len(batch))
-            documents = [row["text"] for row in batch]
-            embeddings = model.encode(
-                documents, batch_size=batch_size, show_progress_bar=False
-            ).tolist()
-            ids = [row["url"] for row in batch]
-            metadatas = [
-                {
-                    "title": row["title"] or "",
-                    "url": row["url"],
-                    "snippet": _snippet(row["text"]),
-                }
-                for row in batch
-            ]
-            collection.upsert(
-                ids=ids, documents=documents, metadatas=metadatas, embeddings=embeddings
-            )
-            self._mark_indexed(batch)
-            embedded_count += len(batch)
-        return embedded_count
-
-    def _pages_needing_embeddings(self, *, rebuild: bool) -> list[sqlite3.Row]:
-        with self._connect() as connection:
-            self._ensure_index_state(connection)
-            if rebuild:
-                rows = connection.execute("""
-                    SELECT url, content_hash, title, text
-                    FROM pages
-                    WHERE deleted = 0
-                    ORDER BY fetched_at ASC, url ASC
-                    """).fetchall()
-            else:
-                rows = connection.execute("""
-                    SELECT pages.url, pages.content_hash, pages.title, pages.text
-                    FROM pages
-                    LEFT JOIN page_index_state
-                        ON page_index_state.url = pages.url
-                    WHERE pages.deleted = 0 AND (page_index_state.url IS NULL
-                        OR page_index_state.content_hash != pages.content_hash)
-                    ORDER BY pages.fetched_at ASC, pages.url ASC
-                    """).fetchall()
-        return list(rows)
-
-    def _stale_indexed_urls(self) -> list[str]:
-        with self._connect() as connection:
-            self._ensure_index_state(connection)
-            rows = connection.execute("""
-                SELECT page_index_state.url
-                FROM page_index_state
-                LEFT JOIN pages
-                    ON pages.url = page_index_state.url
-                WHERE pages.url IS NULL OR pages.deleted = 1
-                """).fetchall()
-        return [row["url"] for row in rows]
-
-    def _mark_indexed(self, pages: list[sqlite3.Row]) -> None:
-        indexed_at = datetime.now(UTC).replace(microsecond=0).isoformat()
-        with self._connect() as connection:
+    def repair(self) -> IndexReport:
+        with connect(self.db_path) as connection:
+            rebuild_fts(connection)
+        store = vectors.client(self.chroma_path)
+        present: set[str] = set()
+        if vectors.COLLECTION in vectors.names(store):
+            metadatas = vectors.chunk_collection(store).get(include=["metadatas"])["metadatas"]
+            present = {item["url"] for item in metadatas}
+        with connect(self.db_path) as connection:
+            indexed = [r["url"] for r in connection.execute("SELECT url FROM page_index_state")]
             connection.executemany(
-                """
-                INSERT INTO page_index_state (url, content_hash, indexed_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(url) DO UPDATE SET
-                    content_hash = excluded.content_hash,
-                    indexed_at = excluded.indexed_at
-                """,
-                [(row["url"], row["content_hash"], indexed_at) for row in pages],
+                "DELETE FROM page_index_state WHERE url = ?",
+                [(url,) for url in indexed if url not in present],
             )
+            orphans = present - {r["url"] for r in connection.execute("SELECT url FROM pages WHERE deleted = 0")}
+        if orphans:
+            vectors.chunk_collection(store).delete(where={"url": {"$in": sorted(orphans)}})
+        return self.index()
 
-    def _get_collection(self):
-        chromadb = self._load_chromadb()
-        client = chromadb.PersistentClient(path=str(self.chroma_path))
-        return client.get_or_create_collection(name=COLLECTION_NAME)
+    def _reset(self, store) -> None:
+        if vectors.COLLECTION in vectors.names(store):
+            store.delete_collection(vectors.COLLECTION)
+        with connect(self.db_path) as connection:
+            connection.execute("DELETE FROM page_index_state")
+            rebuild_fts(connection)
+            connection.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('index', ?)", (self.version,))
 
-    def _clear_chroma_collection(self) -> None:
-        chromadb = self._load_chromadb()
-        client = chromadb.PersistentClient(path=str(self.chroma_path))
-        try:
-            client.delete_collection(COLLECTION_NAME)
-        except Exception:  # noqa: BLE001
+    def _drop_stale(self, collection) -> None:
+        with connect(self.db_path) as connection:
+            stale = [
+                r["url"] for r in connection.execute(
+                    "SELECT s.url FROM page_index_state s LEFT JOIN pages p ON p.url = s.url "
+                    "WHERE p.url IS NULL OR p.deleted = 1"
+                )
+            ]
+        if not stale:
             return
+        collection.delete(where={"url": {"$in": stale}})
+        with connect(self.db_path) as connection:
+            connection.executemany("DELETE FROM page_index_state WHERE url = ?", [(u,) for u in stale])
 
-    @staticmethod
-    def _load_chromadb():
-        try:
-            import chromadb
-        except ImportError as exc:
-            raise RuntimeError(
-                "chromadb is required for Phase 8. Run: python -m pip install -r requirements.txt"
-            ) from exc
-        return chromadb
-
-    def _load_embedding_model(self):
-        try:
-            from sentence_transformers import SentenceTransformer
-        except ImportError as exc:
-            raise RuntimeError(
-                "sentence-transformers is required for Phase 8. Run: python -m pip install -r requirements.txt"
-            ) from exc
-        return SentenceTransformer(self.config.embedding_model)
-
-
-def _snippet(text: str) -> str:
-    return " ".join(text.split())[:200]
+    def _embed_pending(self, collection) -> int:
+        with connect(self.db_path) as connection:
+            pages = connection.execute(
+                "SELECT p.url, p.title, p.text, p.content_hash FROM pages p "
+                "LEFT JOIN page_index_state s ON s.url = p.url "
+                "WHERE p.deleted = 0 AND (s.url IS NULL OR s.content_hash != p.content_hash)"
+            ).fetchall()
+        for number, page in enumerate(pages, start=1):
+            collection.delete(where={"url": page["url"]})
+            chunks = self.embedder.chunks(page["text"])
+            if chunks:
+                title = page["title"] or ""
+                collection.upsert(
+                    ids=[f"{page['url']}#{i}" for i in range(len(chunks))],
+                    documents=chunks,
+                    embeddings=self.embedder.encode([f"{title}\n{chunk}".strip() for chunk in chunks]),
+                    metadatas=[{"url": page["url"], "title": title} for _ in chunks],
+                )
+            with connect(self.db_path) as connection:
+                connection.execute(
+                    "INSERT OR REPLACE INTO page_index_state (url, content_hash, indexed_at) VALUES (?, ?, ?)",
+                    (page["url"], page["content_hash"], datetime.now(UTC).replace(microsecond=0).isoformat()),
+                )
+            logger.info("Embedded %s/%s: %s", number, len(pages), page["url"])
+        return len(pages)
