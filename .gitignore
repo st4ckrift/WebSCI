@@ -57,3 +57,6 @@ dist/
 htmlcov/
 .tox/
 .nox/
+
+# Local work area
+.work/

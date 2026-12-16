@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "websci"
+version = "2.0.0"
+description = "Crawl websites, extract their text and fields, and search them locally."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "PyYAML>=6",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "playwright>=1.45",
+    "trafilatura>=1.12",
+    "beautifulsoup4>=4.12",
+    "httpx>=0.27",
+    "sentence-transformers>=3",
+    "chromadb>=1.0",
+    "rich>=13",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[project.scripts]
+websci = "websci.cli:main"
+
+[tool.setuptools]
+packages = ["websci"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--basetemp=.work/pytest"
+
+[tool.ruff]
+target-version = "py311"
+extend-exclude = [".work"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
