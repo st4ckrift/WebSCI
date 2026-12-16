@@ -24,6 +24,7 @@ Follow [the install steps in the README](README.md#install), then run:
 ```console
 $ websci doctor
 ok   Chromium for JavaScript pages
+No crawl data here yet.
 ```
 
 Before your first crawl, `doctor` can only check for Chromium. Afterwards it checks the search indexes too.

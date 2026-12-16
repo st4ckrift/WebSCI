@@ -18,6 +18,14 @@ $ websci crawl quotes.toscrape.com --max-pages 8 --max-depth 1
 Crawl a368c9ad49bf completed in 28.7s: 7 new, 0 updated, 0 unchanged, 0 duplicate, 1 skipped, 0 failed
 
 $ websci search "what did Einstein say about miracles" -k 2
+
+1. Quotes to Scrape
+   https://quotes.toscrape.com/
+   ...without changing our thinking.” by Albert Einstein (about) Tags: change deep-thoughts...
+
+2. Quotes to Scrape
+   http://quotes.toscrape.com/author/Albert-Einstein/
+   Albert Einstein Born: March 14, 1879 in Ulm, Germany Description: In 1879, Albert...
 ```
 
 ## Install
