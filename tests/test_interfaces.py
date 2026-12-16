@@ -68,6 +68,15 @@ def test_cli_crawl(site, project, capsys):
     assert "1 new" in capsys.readouterr().out
 
 
+def test_select_overrides_a_configured_field(site, project, capsys):
+    site.add("/", page('<span class="a">from config</span><span class="b">from flag</span>'))
+    project.config_path.write_text("extract: [{fields: {x: '.a'}}]\n")
+    args = ["--project", str(project.root), "crawl", site.url, "--select", "x=.b"]
+    assert main([*args, "--no-index", "--delay", "0", "--render", "never"]) == 0
+    [stored] = PageStorage(project.db_path, project.raw_dir).list_pages()
+    assert stored.fields == {"x": "from flag"}
+
+
 def test_api(site, project):
     site.add("/", page(f"Harbour lights. {FILLER}"))
     project.config_path.write_text(

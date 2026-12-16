@@ -197,7 +197,7 @@ def _crawl(args, project: Project, config: AppConfig) -> int:
         "allowed_domains": _split(args.domains) or None,
     }
     if args.select:
-        overrides["extract"] = (_select_rule(args.select), *config.extract)
+        overrides["extract"] = (*config.extract, _select_rule(args.select))
     if args.delay is not None:
         from dataclasses import replace
 
@@ -236,7 +236,7 @@ def _inspect(args, project: Project, config: AppConfig) -> int:
     if not url:
         raise CliError("Give a URL to inspect.")
     url = normalize_url(with_scheme(url))
-    rules = (_select_rule(args.select), *config.extract) if args.select else config.extract
+    rules = (*config.extract, _select_rule(args.select)) if args.select else config.extract
     config = with_overrides(config, seeds=[url])
     return asyncio.run(_inspect_page(url, config, rules))
 
