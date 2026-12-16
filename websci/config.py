@@ -1,10 +1,19 @@
+"""Configuration loading and project paths."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+import soupsieve
 import yaml
+
+from websci.urls import UrlError, domain_of, normalize_url
+
+USER_AGENT = "WebSCI/2.0 (+https://github.com/st4ckrift/WebSCI)"
+RENDER_MODES = ("auto", "always", "never")
+WAIT_STATES = ("commit", "domcontentloaded", "load", "networkidle")
 
 
 class ConfigError(ValueError):
@@ -12,301 +21,316 @@ class ConfigError(ValueError):
 
 
 @dataclass(frozen=True)
-class ConcurrencyConfig:
-    global_limit: int
-    per_domain: int
+class Concurrency:
+    global_limit: int = 5
+    per_domain: int = 2
 
 
 @dataclass(frozen=True)
-class PolitenessConfig:
-    min_delay_seconds: float
-    user_agent: str
+class Politeness:
+    min_delay_seconds: float = 1.5
+    user_agent: str = USER_AGENT
 
 
 @dataclass(frozen=True)
-class RetryConfig:
-    max_retries: int
+class Fetch:
+    timeout_seconds: float = 20.0
+    robots_timeout_seconds: float = 10.0
+    jitter_seconds: float = 0.5
+    max_retries: int = 2
+    max_bytes: int = 5_000_000
 
 
 @dataclass(frozen=True)
-class FetchConfig:
-    robots_timeout_seconds: float
-    jitter_seconds: float
+class Browser:
+    wait_until: str = "domcontentloaded"
+    navigation_timeout_ms: int = 30000
+    stabilization_delay_ms: int = 1000
 
 
 @dataclass(frozen=True)
-class PlaywrightConfig:
-    wait_until: str
-    navigation_timeout_ms: int
-    stabilization_delay_ms: int
+class FieldSpec:
+    name: str
+    selector: str
+    attr: str | None = None
+    all: bool = False
 
 
 @dataclass(frozen=True)
-class ScraperConfig:
-    min_text_length: int
-
-
-@dataclass(frozen=True)
-class IndexingConfig:
-    embedding_batch_size: int
+class ExtractRule:
+    match: str
+    fields: tuple[FieldSpec, ...]
 
 
 @dataclass(frozen=True)
 class AppConfig:
+    seeds: list[str] = field(default_factory=list)
+    allowed_domains: list[str] = field(default_factory=list)
+    max_depth: int = 3
+    max_pages: int = 500
+    render: str = "auto"
+    concurrency: Concurrency = Concurrency()
+    politeness: Politeness = Politeness()
+    fetch: Fetch = Fetch()
+    playwright: Browser = Browser()
+    min_text_length: int = 200
+    extract: tuple[ExtractRule, ...] = ()
+    embedding_model: str = "all-MiniLM-L6-v2"
+    embedding_batch_size: int = 32
+    min_similarity: float = 0.2
 
-    def __post_init__(self):
-        from urllib.parse import urlparse
-
-        if self.max_pages <= 0:
-            raise ConfigError("max_pages must be > 0.")
-        if self.max_depth < 0:
-            raise ConfigError("max_depth must be >= 0.")
-        if self.concurrency.global_limit <= 0:
-            raise ConfigError("concurrency.global_limit must be > 0.")
-        if self.concurrency.per_domain <= 0:
-            raise ConfigError("concurrency.per_domain must be > 0.")
-        if self.politeness.min_delay_seconds < 0:
-            raise ConfigError("politeness.min_delay_seconds must be >= 0.")
-        if self.fetch.jitter_seconds < 0:
-            raise ConfigError("fetch.jitter_seconds must be >= 0.")
-        if self.fetch.robots_timeout_seconds < 0:
-            raise ConfigError("fetch.robots_timeout_seconds must be >= 0.")
-        if self.playwright.navigation_timeout_ms < 0:
-            raise ConfigError("playwright.navigation_timeout_ms must be >= 0.")
-        if self.playwright.stabilization_delay_ms < 0:
-            raise ConfigError("playwright.stabilization_delay_ms must be >= 0.")
-        if self.indexing.embedding_batch_size <= 0:
-            raise ConfigError("indexing.embedding_batch_size must be > 0.")
-
-        allowed_set = set()
-        for domain in self.allowed_domains:
-            if domain in allowed_set:
-                raise ConfigError(f"Duplicate allowed domain: {domain}")
-            allowed_set.add(domain)
-
+    def __post_init__(self) -> None:
+        checks = [
+            (self.max_pages > 0, "max_pages must be > 0"),
+            (self.max_depth >= 0, "max_depth must be >= 0"),
+            (self.render in RENDER_MODES, f"render must be one of {', '.join(RENDER_MODES)}"),
+            (self.concurrency.global_limit > 0, "concurrency.global must be > 0"),
+            (self.concurrency.per_domain > 0, "concurrency.per_domain must be > 0"),
+            (self.politeness.min_delay_seconds >= 0, "politeness.min_delay_seconds must be >= 0"),
+            (self.fetch.jitter_seconds >= 0, "fetch.jitter_seconds must be >= 0"),
+            (self.fetch.timeout_seconds > 0, "fetch.timeout_seconds must be > 0"),
+            (self.fetch.max_retries >= 0, "fetch.max_retries must be >= 0"),
+            (self.fetch.max_bytes > 0, "fetch.max_bytes must be > 0"),
+            (self.playwright.wait_until in WAIT_STATES, f"playwright.wait_until must be one of {', '.join(WAIT_STATES)}"),
+            (self.playwright.navigation_timeout_ms >= 0, "playwright.navigation_timeout_ms must be >= 0"),
+            (self.playwright.stabilization_delay_ms >= 0, "playwright.stabilization_delay_ms must be >= 0"),
+            (self.embedding_batch_size > 0, "indexing.embedding_batch_size must be > 0"),
+            (bool(self.embedding_model.strip()), "embedding_model must not be empty"),
+        ]
+        for ok, message in checks:
+            if not ok:
+                raise ConfigError(f"{message}.")
         for seed in self.seeds:
-            parsed = urlparse(seed)
-            if not parsed.scheme or not parsed.netloc:
-                raise ConfigError(f"Malformed URL in seeds: {seed}")
+            try:
+                normalize_url(seed)
+            except UrlError as exc:
+                raise ConfigError(f"Invalid seed: {exc}") from exc
 
-        if not self.embedding_model.strip():
-            raise ConfigError("embedding_model must be a valid non-empty string.")
-        # If it's a completely bogus string like "%%$$!!", models will crash, but let's at least enforce format:
-        import string
-
-        allowed_chars = set(string.ascii_letters + string.digits + "-_./")
-        if not set(self.embedding_model).issubset(allowed_chars):
-            raise ConfigError("embedding_model name contains invalid characters.")
-
-    seeds: list[str]
-    allowed_domains: list[str]
-    max_depth: int
-    max_pages: int
-    concurrency: ConcurrencyConfig
-    politeness: PolitenessConfig
-    retries: RetryConfig
-    fetch: FetchConfig
-    playwright: PlaywrightConfig
-    scraper: ScraperConfig
-    indexing: IndexingConfig
-    embedding_model: str
+    def as_dict(self) -> dict[str, Any]:
+        """The effective settings in config.yaml's layout."""
+        return {
+            "seeds": list(self.seeds),
+            "allowed_domains": list(self.allowed_domains),
+            "max_depth": self.max_depth,
+            "max_pages": self.max_pages,
+            "render": self.render,
+            "concurrency": {"global": self.concurrency.global_limit, "per_domain": self.concurrency.per_domain},
+            "politeness": asdict(self.politeness),
+            "fetch": asdict(self.fetch),
+            "playwright": asdict(self.playwright),
+            "scraper": {"min_text_length": self.min_text_length},
+            "extract": [rule_to_dict(rule) for rule in self.extract],
+            "indexing": {"embedding_batch_size": self.embedding_batch_size},
+            "embedding_model": self.embedding_model,
+            "search": {"min_similarity": self.min_similarity},
+        }
 
 
-def _require_mapping(value: Any, field_name: str) -> dict[str, Any]:
+@dataclass(frozen=True)
+class Project:
+    """Where one crawl collection keeps its configuration and data."""
+
+    root: Path
+    config_path: Path
+
+    @classmethod
+    def locate(cls, root: str | Path | None = None, config: str | Path | None = None) -> Project:
+        if root is None:
+            root = Path(config).resolve().parent if config else Path.cwd()
+        root = Path(root).resolve()
+        return cls(root, Path(config).resolve() if config else root / "config.yaml")
+
+    @property
+    def db_path(self) -> Path:
+        return self.root / "data" / "db.sqlite"
+
+    @property
+    def raw_dir(self) -> Path:
+        return self.root / "data" / "raw"
+
+    @property
+    def chroma_path(self) -> Path:
+        return self.root / "chroma_db"
+
+
+def field_spec(name: str, value: Any) -> FieldSpec:
+    if isinstance(value, str):
+        value = {"selector": value}
+    if not isinstance(value, dict) or not isinstance(value.get("selector"), str):
+        raise ConfigError(f"Field '{name}' needs a CSS selector.")
+    try:
+        soupsieve.compile(value["selector"])
+    except Exception as exc:
+        raise ConfigError(f"Field '{name}' has an invalid CSS selector: {value['selector']!r}") from exc
+    return FieldSpec(str(name), value["selector"], value.get("attr"), bool(value.get("all", False)))
+
+
+def rule_to_dict(rule: ExtractRule) -> dict[str, Any]:
+    fields = {}
+    for spec in rule.fields:
+        entry: dict[str, Any] = {"selector": spec.selector}
+        if spec.attr:
+            entry["attr"] = spec.attr
+        if spec.all:
+            entry["all"] = True
+        fields[spec.name] = entry
+    return {"match": rule.match, "fields": fields}
+
+
+def parse_rules(raw: Any) -> tuple[ExtractRule, ...]:
+    if raw in (None, []):
+        return ()
+    if not isinstance(raw, list):
+        raise ConfigError("'extract' must be a list of rules.")
+    rules = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("fields"), dict):
+            raise ConfigError("Each 'extract' rule needs 'match' and 'fields'.")
+        specs = tuple(field_spec(name, value) for name, value in item["fields"].items())
+        rules.append(ExtractRule(str(item.get("match", "*")), specs))
+    return tuple(rules)
+
+
+def _section(data: dict[str, Any], name: str) -> dict[str, Any]:
+    value = data.get(name) or {}
     if not isinstance(value, dict):
-        raise ConfigError(f"'{field_name}' must be a mapping.")
+        raise ConfigError(f"'{name}' must be a mapping.")
     return value
 
 
-def _require_list_of_strings(value: Any, field_name: str) -> list[str]:
-    if (
-        not isinstance(value, list)
-        or not value
-        or not all(isinstance(item, str) and item.strip() for item in value)
-    ):
-        raise ConfigError(f"'{field_name}' must be a non-empty list of strings.")
+def _typed(data: dict[str, Any], key: str, default: Any, label: str) -> Any:
+    value = data.get(key, default)
+    kind = type(default)
+    if kind is float and isinstance(value, int) and not isinstance(value, bool):
+        return float(value)
+    if type(value) is not kind:
+        expected = {int: "an integer", float: "a number", str: "text"}[kind]
+        raise ConfigError(f"'{label}' must be {expected}.")
     return value
 
 
-def _require_int(value: Any, field_name: str) -> int:
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise ConfigError(f"'{field_name}' must be an integer.")
-    return value
+def _strings(data: dict[str, Any], key: str) -> list[str]:
+    value = data.get(key) or []
+    if not isinstance(value, list) or not all(isinstance(i, str) and i.strip() for i in value):
+        raise ConfigError(f"'{key}' must be a list of strings.")
+    return [item.strip() for item in value]
 
 
-def _require_float(value: Any, field_name: str) -> float:
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise ConfigError(f"'{field_name}' must be a number.")
-    return float(value)
-
-
-def _require_string(value: Any, field_name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ConfigError(f"'{field_name}' must be a non-empty string.")
-    return value
-
-
-def _require_key(data: dict[str, Any], key: str, parent: str = "config") -> Any:
-    if key not in data:
-        raise ConfigError(f"Missing required field '{parent}.{key}'.")
-    return data[key]
+def _build(cls: type, data: dict[str, Any], section: str) -> Any:
+    defaults = cls()
+    return cls(**{
+        name: _typed(data, name, default, f"{section}.{name}")
+        for name, default in asdict(defaults).items()
+    })
 
 
 def load_config(path: str | Path) -> AppConfig:
-    config_path = Path(path)
-    if not config_path.exists():
-        raise ConfigError(f"Config file not found: {config_path}")
+    """Load config.yaml. Every setting is optional, and so is the file."""
+    path = Path(path)
+    if not path.exists():
+        return AppConfig()
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path} is not valid YAML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path} must contain a mapping.")
 
-    with config_path.open("r", encoding="utf-8") as handle:
-        raw = yaml.safe_load(handle)
-
-    data = _require_mapping(raw, "config")
-
-    concurrency_data = _require_mapping(
-        _require_key(data, "concurrency"), "concurrency"
-    )
-    politeness_data = _require_mapping(_require_key(data, "politeness"), "politeness")
-    retries_data = _require_mapping(_require_key(data, "retries"), "retries")
-    fetch_data = data.get("fetch", {})
-    fetch_data = _require_mapping(fetch_data, "fetch")
-    playwright_data = data.get("playwright", {})
-    playwright_data = _require_mapping(playwright_data, "playwright")
-    scraper_data = data.get("scraper", {})
-    scraper_data = _require_mapping(scraper_data, "scraper")
-    indexing_data = data.get("indexing", {})
-    indexing_data = _require_mapping(indexing_data, "indexing")
-
+    defaults = AppConfig()
+    concurrency = _section(data, "concurrency")
+    fetch_data = dict(_section(data, "fetch"))
+    # 1.0 kept the retry limit in its own section.
+    if "max_retries" in _section(data, "retries"):
+        fetch_data.setdefault("max_retries", data["retries"]["max_retries"])
     return AppConfig(
-        seeds=_require_list_of_strings(_require_key(data, "seeds"), "seeds"),
-        allowed_domains=_require_list_of_strings(
-            _require_key(data, "allowed_domains"), "allowed_domains"
+        seeds=_strings(data, "seeds"),
+        allowed_domains=_strings(data, "allowed_domains"),
+        max_depth=_typed(data, "max_depth", defaults.max_depth, "max_depth"),
+        max_pages=_typed(data, "max_pages", defaults.max_pages, "max_pages"),
+        render=_typed(data, "render", defaults.render, "render"),
+        concurrency=Concurrency(
+            _typed(concurrency, "global", 5, "concurrency.global"),
+            _typed(concurrency, "per_domain", 2, "concurrency.per_domain"),
         ),
-        max_depth=_require_int(_require_key(data, "max_depth"), "max_depth"),
-        max_pages=_require_int(_require_key(data, "max_pages"), "max_pages"),
-        concurrency=ConcurrencyConfig(
-            global_limit=_require_int(
-                _require_key(concurrency_data, "global", "concurrency"),
-                "concurrency.global",
-            ),
-            per_domain=_require_int(
-                _require_key(concurrency_data, "per_domain", "concurrency"),
-                "concurrency.per_domain",
-            ),
-        ),
-        politeness=PolitenessConfig(
-            min_delay_seconds=_require_float(
-                _require_key(politeness_data, "min_delay_seconds", "politeness"),
-                "politeness.min_delay_seconds",
-            ),
-            user_agent=_require_string(
-                _require_key(politeness_data, "user_agent", "politeness"),
-                "politeness.user_agent",
-            ),
-        ),
-        retries=RetryConfig(
-            max_retries=_require_int(
-                _require_key(retries_data, "max_retries", "retries"),
-                "retries.max_retries",
-            )
-        ),
-        fetch=FetchConfig(
-            robots_timeout_seconds=_require_float(
-                fetch_data.get("robots_timeout_seconds", 10.0),
-                "fetch.robots_timeout_seconds",
-            ),
-            jitter_seconds=_require_float(
-                fetch_data.get("jitter_seconds", 0.5), "fetch.jitter_seconds"
-            ),
-        ),
-        playwright=PlaywrightConfig(
-            wait_until=_require_string(
-                playwright_data.get("wait_until", "domcontentloaded"),
-                "playwright.wait_until",
-            ),
-            navigation_timeout_ms=_require_int(
-                playwright_data.get("navigation_timeout_ms", 30000),
-                "playwright.navigation_timeout_ms",
-            ),
-            stabilization_delay_ms=_require_int(
-                playwright_data.get("stabilization_delay_ms", 1000),
-                "playwright.stabilization_delay_ms",
-            ),
-        ),
-        scraper=ScraperConfig(
-            min_text_length=_require_int(
-                scraper_data.get("min_text_length", 200), "scraper.min_text_length"
-            )
-        ),
-        indexing=IndexingConfig(
-            embedding_batch_size=_require_int(
-                indexing_data.get("embedding_batch_size", 32),
-                "indexing.embedding_batch_size",
-            )
-        ),
-        embedding_model=_require_string(
-            _require_key(data, "embedding_model"), "embedding_model"
-        ),
+        politeness=_build(Politeness, _section(data, "politeness"), "politeness"),
+        fetch=_build(Fetch, fetch_data, "fetch"),
+        playwright=_build(Browser, _section(data, "playwright"), "playwright"),
+        min_text_length=_typed(_section(data, "scraper"), "min_text_length", defaults.min_text_length, "scraper.min_text_length"),
+        extract=parse_rules(data.get("extract")),
+        embedding_model=_typed(data, "embedding_model", defaults.embedding_model, "embedding_model"),
+        embedding_batch_size=_typed(_section(data, "indexing"), "embedding_batch_size", 32, "indexing.embedding_batch_size"),
+        min_similarity=_typed(_section(data, "search"), "min_similarity", defaults.min_similarity, "search.min_similarity"),
     )
 
 
-def load_config_with_overrides(
-    path: str | Path,
+def with_overrides(
+    config: AppConfig,
     *,
     seeds: list[str] | None = None,
     allowed_domains: list[str] | None = None,
-    max_depth: int | None = None,
-    max_pages: int | None = None,
+    **values: Any,
 ) -> AppConfig:
-    from dataclasses import replace
-    from urllib.parse import urlparse
+    """Apply command-line settings. New seeds bring their own domains."""
+    changes = {key: value for key, value in values.items() if value is not None}
+    if seeds:
+        changes["seeds"] = list(seeds)
+        changes["allowed_domains"] = list(dict.fromkeys(domain_of(seed) for seed in seeds))
+    if allowed_domains:
+        changes["allowed_domains"] = list(allowed_domains)
+    return replace(config, **changes)
 
-    config_path = Path(path)
-    if config_path.exists():
-        config = load_config(config_path)
-    else:
-        config = AppConfig(
-            seeds=seeds or ["https://fastapi.tiangolo.com/"],
-            allowed_domains=allowed_domains or ["fastapi.tiangolo.com"],
-            max_depth=3,
-            max_pages=500,
-            concurrency=ConcurrencyConfig(global_limit=5, per_domain=2),
-            politeness=PolitenessConfig(
-                min_delay_seconds=1.5,
-                user_agent="WebCrawlerIndexer/0.1 (+contact: your-email@example.com)",
-            ),
-            retries=RetryConfig(max_retries=2),
-            fetch=FetchConfig(robots_timeout_seconds=10.0, jitter_seconds=0.5),
-            playwright=PlaywrightConfig(
-                wait_until="domcontentloaded",
-                navigation_timeout_ms=30000,
-                stabilization_delay_ms=1000,
-            ),
-            scraper=ScraperConfig(min_text_length=200),
-            indexing=IndexingConfig(embedding_batch_size=32),
-            embedding_model="all-MiniLM-L6-v2",
-        )
 
-    new_seeds = list(seeds) if seeds else list(config.seeds)
-    new_allowed_domains = (
-        list(allowed_domains) if allowed_domains else list(config.allowed_domains)
-    )
+TEMPLATE = """\
+# WebSCI settings. Every line is optional.
 
-    if seeds and not allowed_domains:
-        extracted: list[str] = []
-        for seed in seeds:
-            parsed = urlparse(seed)
-            hostname = parsed.hostname or (
-                parsed.netloc.split(":")[0] if parsed.netloc else ""
-            )
-            if hostname and hostname not in extracted:
-                extracted.append(hostname)
-        if extracted:
-            new_allowed_domains = extracted
+# Used by `websci crawl` when no URL is given.
+seeds: []
+# Hosts the crawler may visit. URLs given on the command line add their own.
+# The REST API only crawls hosts listed here.
+allowed_domains: []
 
-    return replace(
-        config,
-        seeds=new_seeds,
-        allowed_domains=new_allowed_domains,
-        max_depth=max_depth if max_depth is not None else config.max_depth,
-        max_pages=max_pages if max_pages is not None else config.max_pages,
-    )
+max_depth: 3
+max_pages: 500
+
+# auto: plain HTTP, with a browser only for pages that need JavaScript.
+render: auto
+
+concurrency:
+  global: 5
+  per_domain: 2
+
+politeness:
+  min_delay_seconds: 1.5
+  user_agent: "WebSCI/2.0 (+https://github.com/st4ckrift/WebSCI)"
+
+fetch:
+  timeout_seconds: 20.0
+  robots_timeout_seconds: 10.0
+  jitter_seconds: 0.5
+  max_retries: 2
+  max_bytes: 5000000
+
+playwright:
+  wait_until: domcontentloaded
+  navigation_timeout_ms: 30000
+  stabilization_delay_ms: 1000
+
+scraper:
+  min_text_length: 200
+
+# Pull named values out of matching pages with CSS selectors.
+extract: []
+#  - match: "https://example.com/products/*"
+#    fields:
+#      price: ".price"
+#      image: {selector: "img.main", attr: src}
+#      tags: {selector: ".tag", all: true}
+
+embedding_model: all-MiniLM-L6-v2
+
+indexing:
+  embedding_batch_size: 32
+
+search:
+  min_similarity: 0.2
+"""

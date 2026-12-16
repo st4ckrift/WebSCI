@@ -1,13 +1,16 @@
-seeds:
-  - https://fastapi.tiangolo.com/
-  - https://docs.python.org/3/
+# WebSCI settings. Every line is optional.
 
-allowed_domains:
-  - fastapi.tiangolo.com
-  - docs.python.org
+# Used by `websci crawl` when no URL is given.
+seeds: []
+# Hosts the crawler may visit. URLs given on the command line add their own.
+# The REST API only crawls hosts listed here.
+allowed_domains: []
 
 max_depth: 3
 max_pages: 500
+
+# auto: plain HTTP, with a browser only for pages that need JavaScript.
+render: auto
 
 concurrency:
   global: 5
@@ -15,9 +18,35 @@ concurrency:
 
 politeness:
   min_delay_seconds: 1.5
-  user_agent: "WebCrawlerIndexer/0.1 (+contact: your-email@example.com)"
+  user_agent: "WebSCI/2.0 (+https://github.com/st4ckrift/WebSCI)"
 
-retries:
+fetch:
+  timeout_seconds: 20.0
+  robots_timeout_seconds: 10.0
+  jitter_seconds: 0.5
   max_retries: 2
+  max_bytes: 5000000
 
-embedding_model: "all-MiniLM-L6-v2"
+playwright:
+  wait_until: domcontentloaded
+  navigation_timeout_ms: 30000
+  stabilization_delay_ms: 1000
+
+scraper:
+  min_text_length: 200
+
+# Pull named values out of matching pages with CSS selectors.
+extract: []
+#  - match: "https://example.com/products/*"
+#    fields:
+#      price: ".price"
+#      image: {selector: "img.main", attr: src}
+#      tags: {selector: ".tag", all: true}
+
+embedding_model: all-MiniLM-L6-v2
+
+indexing:
+  embedding_batch_size: 32
+
+search:
+  min_similarity: 0.2
